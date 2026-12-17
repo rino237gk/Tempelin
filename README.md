@@ -5,8 +5,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/USERNAME/Tempelin/actions/workflows/build.yml">
-    <img alt="Build" src="https://github.com/USERNAME/Tempelin/actions/workflows/build.yml/badge.svg" />
+  <a href="https://github.com/rino237gk/Tempelin/actions/workflows/build.yml">
+    <img alt="Build" src="https://github.com/rino237gk/Tempelin/actions/workflows/build.yml/badge.svg" />
   </a>
   <a href="LICENSE">
     <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg" />
