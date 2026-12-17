@@ -1,99 +1,155 @@
-# 📝 Tempelin
+<h1 align="center">Tempelin</h1>
 
-**Tempelin** adalah aplikasi _sticky notes_ native untuk Windows 11 yang dibangun dengan **Pure Rust** tanpa browser engine (tanpa Electron / WebView2). Ringan, cepat, dan irit RAM — semua catatan berjalan dalam satu proses.
+<p align="center">
+  <strong>Native sticky notes for Windows 11 — built with pure Rust, no browser engine.</strong>
+</p>
 
----
+<p align="center">
+  <a href="https://github.com/USERNAME/Tempelin/actions/workflows/build.yml">
+    <img alt="Build" src="https://github.com/USERNAME/Tempelin/actions/workflows/build.yml/badge.svg" />
+  </a>
+  <a href="LICENSE">
+    <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg" />
+  </a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg" />
+  <img alt="Rust" src="https://img.shields.io/badge/rust-1.85%2B-orange.svg" />
+  <img alt="UI" src="https://img.shields.io/badge/UI-eframe%20%2F%20egui%200.31-4B8BBE.svg" />
+</p>
 
-## ✨ Fitur
-
-- **Multi-viewport Sticky Notes** — banyak catatan dalam satu proses `eframe`/`egui`, masing-masing jendela _frameless_ dengan drag bar kustom.
-- **Zero Taskbar Clutter** — berjalan di System Tray; jendela disembunyikan dari Taskbar dan `Alt+Tab` lewat `WS_EX_TOOLWINDOW`.
-- **Always on Top (Pin)** — setiap catatan dapat di-pin independen.
-- **Global Hotkey** — buat catatan baru, sembunyikan/tampilkan semua, dan Quick Capture dari aplikasi mana pun.
-- **Quick Capture** — popup input kilat di tengah layar (`Enter` simpan, `Esc` batal), otomatis menyesuaikan tema terang/gelap.
-- **Notes Manager (Main Panel)** — pencarian dengan _highlight_, filter tag, tab **Notes / Archive / Trash**, navigasi keyboard.
-- **Rich Text Inline** — **Bold**, _Italic_, <u>Underline</u>, ~~Strikethrough~~ langsung di editor (tanpa sintaks markdown yang terlihat).
-- **Checklist Interaktif** — item tugas dengan status selesai dan urutan.
-- **Tema Warna & Tema Kustom** — palet bawaan (kuning, biru, hijau, pink, gelap) + warna hex kustom dengan auto-kontras teks.
-- **Opacity per Catatan** — atur transparansi jendela dengan scroll wheel pada header.
-- **Roll-up / Collapse** — double-click header untuk menggulung catatan menjadi baris judul.
-- **Reminder / Alarm** — notifikasi Windows Toast native dan catatan otomatis muncul saat waktunya tiba.
-- **Image Paste & Drag-Drop** — tempel gambar (`Ctrl+V`) atau tarik file gambar ke catatan; gambar disimpan di `%APPDATA%\Tempelin\images\`.
-- **Privacy Blur** — isi catatan dikaburkan saat kursor tidak berada di atas jendela (_hover to reveal_).
-- **Catatan Kontekstual** — catatan dapat di-pin ke aplikasi tertentu dan muncul otomatis saat aplikasi itu aktif.
-- **Click-Through (Ghost Mode)** — klik mouse tembus ke jendela di belakangnya.
-- **Edge Snap & Multi-Monitor** — jendela menempel ke tepi monitor; posisi catatan divalidasi agar tidak hilang di luar layar.
-- **Copy-to-Clipboard** — salin seluruh isi catatan dengan satu klik.
-- **Export / Import** — backup penuh ke `.json` atau `.md`, serta impor kembali.
-- **Trash / Archive** — soft delete dengan retensi 30 hari, restore, dan hapus permanen.
-- **Lock Note (Read-Only)** — cegah catatan teredit tanpa sengaja.
-- **Word & Character Count** — penghitung kata/karakter di pojok bawah.
-- **Font Size per Catatan** — perbesar/perkecil teks dengan `A-` / `A+` atau `Ctrl + Scroll`.
-- **Auto-Save** — penyimpanan otomatis _debounced_ 500 ms ke `%APPDATA%\Tempelin\notes.json`.
-- **Start with Windows** — autostart via registry (toggle dari System Tray).
+<p align="center">
+  <a href="#-overview">Overview</a> ·
+  <a href="#-features">Features</a> ·
+  <a href="#-keyboard-shortcuts">Shortcuts</a> ·
+  <a href="#-build--run">Build</a> ·
+  <a href="#-project-structure">Structure</a> ·
+  <a href="#-license">License</a>
+</p>
 
 ---
 
-## ⌨️ Hotkey
+## 📖 Overview
 
-| Aksi                          | Shortcut                    |
-| :---------------------------- | :-------------------------- |
-| New Note                      | `Ctrl+Alt+N`                |
-| Quick Capture                 | `Ctrl+Shift+Space`          |
-| Show / Hide All               | `Ctrl+Shift+S`              |
-| Bold                          | `Ctrl+B`                    |
-| Italic                        | `Ctrl+I`                    |
-| Underline                     | `Ctrl+U`                    |
-| Strikethrough                 | `Ctrl+Shift+X`              |
-| Paste gambar                  | `Ctrl+V`                    |
-| Simpan Quick Capture          | `Enter`                     |
-| Batal Quick Capture           | `Esc`                       |
-| Navigasi daftar di Main Panel | `↑` / `↓` / `Enter` / `Esc` |
+**Tempelin** is a lightweight, native sticky-notes application for Windows 10/11. It is written entirely in **Rust** using `eframe`/`egui` — **no Electron, no WebView2, no Chromium** — so it starts instantly, stays out of the taskbar, and keeps memory usage low.
+
+| Highlight                | Description                                                                                           |
+| :----------------------- | :---------------------------------------------------------------------------------------------------- |
+| **Native & lightweight** | Single native process; no browser runtime bundled.                                                    |
+| **Zero taskbar clutter** | Runs in the system tray and is hidden from the taskbar and `Alt+Tab` (`WS_EX_TOOLWINDOW`).            |
+| **Multi-window notes**   | Many notes rendered as separate frameless viewports in one process.                                   |
+| **Global hotkeys**       | Create notes, toggle visibility, and open Quick Capture from any app.                                 |
+| **Local-first storage**  | Plain JSON in `%APPDATA%\Tempelin\notes.json`, auto-saved with a 500 ms debounce.                     |
+| **Everyday-ready**       | Rich text, checklists, reminders, tags, images, privacy blur, themes, export/import, trash & archive. |
+
+---
+
+## ✨ Features
+
+### Notes & Editing
+
+- **Frameless sticky notes** with a custom draggable header bar.
+- **Inline rich text** — **bold**, _italic_, <u>underline</u>, ~~strikethrough~~ rendered directly in the editor via a custom `LayoutJob` (no visible markdown syntax).
+- **Interactive checklists** with completion state and ordering.
+- **Font size per note** (`A-` / `A+` or `Ctrl + Scroll`).
+- **Word & character count** in the corner (toggleable).
+- **Lock note (read-only)** to prevent accidental edits.
+- **Copy to clipboard** in one click, with a _"Tersalin!"_ confirmation.
+- **Auto-save** — debounced 500 ms writes.
+
+### Windows & Desktop
+
+- **Multi-viewport** — every note is its own frameless window.
+- **Always on top (pin)** per note.
+- **Roll-up / collapse** — double-click the header to shrink a note to its title bar.
+- **Opacity control** per note via the scroll wheel over the header.
+- **Edge snap & multi-monitor safe** — windows snap to screen edges; positions are validated so notes never get lost off-screen.
+- **Click-through (Ghost Mode)** — Win32 `WS_EX_TRANSPARENT` so clicks pass through to the window behind.
+- **System tray integration** — context menu with New Note, Quick Capture, Show/Hide All, Autostart, Recent Notes quick-list, and Exit.
+- **Start with Windows** — toggle registry autostart from the tray.
+
+### Notes Manager (Main Panel)
+
+- **Search** across titles, content, tags, and checklist items with **match highlighting**.
+- **Tabbed views**: **Notes**, **Archive**, and **Trash**.
+- **Tag filtering** via chips.
+- **Keyboard-first navigation** (`↑` / `↓` / `Enter` / `Esc`).
+- **Trash with soft delete** and 30-day retention, restore, and permanent delete.
+- **Archive** completed notes separately from the trash.
+- **Export / Import** — full backup to `.json` or `.md`, and JSON import.
+
+### Productivity & Smart Utilities
+
+- **Quick Capture** — a small centered popup (`Ctrl+Shift+Space`): type and press `Enter` to create a note. Adapts to light/dark themes.
+- **Reminders / alarms** — native Windows Toast notifications that also reveal the note when due.
+- **Image paste & drag-and-drop** — `Ctrl+V` or drop image files; stored in `%APPDATA%\Tempelin\images\` and lazily loaded to keep idle RAM low.
+- **Privacy blur** — note content is blurred until the pointer hovers the window.
+- **Contextual notes** — pin a note to a specific foreground application and show it automatically when that app is active.
+- **Themes** — built-in palettes (yellow, blue, green, pink, dark) plus **custom hex themes** with automatic text-contrast selection.
+- **Note templates** — Daily To-Do, Meeting Notes, Shopping List, Reply Template.
+
+---
+
+## ⌨️ Keyboard Shortcuts
+
+| Action                               | Shortcut                    |
+| :----------------------------------- | :-------------------------- |
+| New note                             | `Ctrl+Alt+N`                |
+| Quick Capture                        | `Ctrl+Shift+Space`          |
+| Show / Hide all notes                | `Ctrl+Shift+S`              |
+| Bold                                 | `Ctrl+B`                    |
+| Italic                               | `Ctrl+I`                    |
+| Underline                            | `Ctrl+U`                    |
+| Strikethrough                        | `Ctrl+Shift+X`              |
+| Paste image                          | `Ctrl+V`                    |
+| Quick Capture — save                 | `Enter`                     |
+| Quick Capture — cancel               | `Esc`                       |
+| Main Panel — navigate / open / close | `↑` / `↓` / `Enter` / `Esc` |
 
 ---
 
 ## 🧱 Tech Stack
 
-| Komponen           | Crate / Teknologi                                      |
-| :----------------- | :----------------------------------------------------- |
-| GUI                | `eframe` / `egui` 0.31 (multi-viewport, glow renderer) |
-| System Tray        | `tray-icon`                                            |
-| Windows API        | `windows` (`windows-rs`)                               |
-| Global Hotkey      | `global-hotkey`                                        |
-| Storage            | `serde` + `serde_json` (JSON lokal)                    |
-| Direktori          | `directories`                                          |
-| Dialog File        | `rfd`                                                  |
-| Clipboard & Gambar | `arboard` + `image`                                    |
-| Single Instance    | `single-instance`                                      |
+| Component           | Crate / Technology                                       |
+| :------------------ | :------------------------------------------------------- |
+| GUI                 | `eframe` / `egui` 0.31 (multi-viewport, `glow` renderer) |
+| System tray         | `tray-icon`                                              |
+| Windows API         | `windows` (`windows-rs`)                                 |
+| Global hotkeys      | `global-hotkey`                                          |
+| Persistence         | `serde` + `serde_json` (local JSON)                      |
+| Paths               | `directories`                                            |
+| Native file dialogs | `rfd`                                                    |
+| Clipboard & images  | `arboard` + `image`                                      |
+| Single instance     | `single-instance`                                        |
+
+**Release profile (`Cargo.toml`):** `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` — tuned for a small, fast executable.
 
 ---
 
-## 📦 Cara Build
+## 📦 Build & Run
 
-### Prasyarat
+### Prerequisites
 
-- **Windows 10/11** (proyek ini khusus Windows)
-- **Rust toolchain** 1.85+ (edition 2024) — pasang via [rustup.rs](https://rustup.rs)
-- **Visual Studio Build Tools** dengan _Desktop development with C++_ (menyediakan linker MSVC)
+- **Windows 10 / 11**
+- **Rust 1.85+** (edition 2024) — install via [rustup.rs](https://rustup.rs)
+- **Visual Studio Build Tools** with _Desktop development with C++_ (provides the MSVC linker)
 
-### Build Debug
+### Debug build
 
 ```powershell
-git clone https://github.com/USERNAME/Tempelin.git
+git clone https://github.com/rino237gk/Tempelin.git
 cd Tempelin
 cargo build
 .\target\debug\tempelin.exe
 ```
 
-### Build Release
+### Release build
 
 ```powershell
 cargo build --release
 ```
 
-Hasil ada di `target\release\tempelin.exe`. Profil rilis sudah dioptimalkan untuk ukuran kecil (`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`).
+The executable is written to `target\release\tempelin.exe`.
 
-### Jalankan Test
+### Run tests
 
 ```powershell
 cargo test
@@ -101,81 +157,91 @@ cargo test
 
 ---
 
-## ⚙️ GitHub Actions (Auto Build)
+## ⚙️ Continuous Integration & Releases
 
-Workflow `.github/workflows/build.yml` otomatis berjalan saat:
+The workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) runs automatically on:
 
-- `push` ke branch `main` / `master`
-- `push` tag berawalan `v` (mis. `v1.0.0`)
-- `pull_request` ke `main` / `master`
-- manual lewat tab **Actions → Build App → Run workflow**
+- `push` to `main` / `master`
+- `push` of a version tag (`v*`)
+- `pull_request` to `main` / `master`
+- manual dispatch from the **Actions** tab
 
-Yang dilakukan workflow:
+**What it does**
 
-1. Checkout repo dan setup Rust `stable` (target `x86_64-pc-windows-msvc`) di runner `windows-latest`
-2. Cache Cargo registry & `target/`
-3. `cargo test --locked`
-4. `cargo build --release --locked`
-5. Upload `tempelin.exe` sebagai artifact **`tempelin-windows-x64`** (bisa diunduh dari halaman run Actions)
+1. Checks out the repository and installs Rust `stable` (`x86_64-pc-windows-msvc`) on `windows-latest`.
+2. Caches the Cargo registry and `target/`.
+3. Runs `cargo test --locked`.
+4. Builds `cargo build --release --locked --target x86_64-pc-windows-msvc`.
+5. Uploads `tempelin.exe` as the artifact **`tempelin-windows-x64`**.
+
+**Automated release** — push a `v*` tag to publish a GitHub Release with `tempelin.exe` attached:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
 
 ---
 
-## 📁 Struktur Proyek
+## 📁 Project Structure
 
 ```text
 Tempelin/
 ├── .github/
 │   └── workflows/
-│       └── build.yml        # CI: test + build release + upload artifact
+│       └── build.yml        # CI: test + release build + artifact
 ├── assets/
-│   └── tray_icon.ico        # Ikon system tray (di-embed saat kompilasi)
+│   └── tray_icon.ico        # System tray icon (embedded at compile time)
 ├── src/
-│   ├── main.rs              # Entry point, single-instance, init storage
-│   ├── app.rs               # State utama & manajemen multi-viewport
+│   ├── main.rs              # Entry point, single-instance guard, storage init
+│   ├── app.rs               # Application state & multi-viewport management
 │   ├── storage.rs           # Load & debounced auto-save (500 ms)
-│   ├── tray.rs              # Ikon System Tray & menu konteks
-│   ├── hotkey.rs            # Registrasi global hotkey
-│   ├── reminder.rs          # Scheduler pengingat & Windows Toast
-│   ├── images.rs            # Paste/drop gambar & lazy load tekstur
-│   ├── context_watcher.rs   # Pemantau aplikasi aktif (catatan kontekstual)
-│   ├── win32.rs             # Helper Win32 API (taskbar hide, TOPMOST, autostart, dll.)
+│   ├── tray.rs              # System tray icon & context menu
+│   ├── hotkey.rs            # Global hotkey registration
+│   ├── reminder.rs          # Reminder scheduler & Windows Toast
+│   ├── images.rs            # Image paste/drop & lazy texture loading
+│   ├── context_watcher.rs   # Foreground app watcher (contextual notes)
+│   ├── win32.rs             # Win32 helpers (tool window, TOPMOST, autostart, ...)
 │   ├── models/
 │   │   ├── mod.rs           # StoreData
 │   │   ├── note.rs          # Note, ChecklistItem, TextStyleRun, NoteTheme
 │   │   └── settings.rs      # AppSettings
 │   └── ui/
 │       ├── mod.rs
-│       ├── main_panel.rs    # Notes Manager (Notes/Archive/Trash)
-│       ├── note_window.rs   # Jendela catatan & rich text editor
-│       ├── quick_capture.rs # Popup Quick Capture
-│       └── theme.rs         # Palet tema, tema kustom, font
+│       ├── main_panel.rs    # Notes Manager (Notes / Archive / Trash)
+│       ├── note_window.rs   # Note window & rich-text editor
+│       ├── quick_capture.rs # Quick Capture popup
+│       └── theme.rs         # Theme palettes, custom themes, fonts
 ├── Cargo.toml
 ├── Cargo.lock
+├── LICENSE
 └── README.md
 ```
 
 ---
 
-## 💾 Lokasi Data
+## 💾 Data Locations
 
-| Data                 | Path                                |
-| :------------------- | :---------------------------------- |
-| Catatan & pengaturan | `%APPDATA%\Tempelin\notes.json`     |
-| Gambar tempelan      | `%APPDATA%\Tempelin\images\`        |
-| Backup JSON korup    | `%APPDATA%\Tempelin\notes.json.bak` |
-
----
-
-## 📄 Lisensi
-
-Belum ditentukan. Tambahkan file `LICENSE` bila ingin mempublikasikan dengan lisensi tertentu (mis. MIT).
+| Data                   | Path                                |
+| :--------------------- | :---------------------------------- |
+| Notes & settings       | `%APPDATA%\Tempelin\notes.json`     |
+| Pasted images          | `%APPDATA%\Tempelin\images\`        |
+| Backup of corrupt JSON | `%APPDATA%\Tempelin\notes.json.bak` |
 
 ---
 
-## 🤝 Kontribusi
+## 🤝 Contributing
 
-1. Fork repo ini
-2. Buat branch fitur (`git checkout -b fitur/nama-fitur`)
-3. Commit perubahan (`git commit -m "feat: deskripsi"`)
-4. Push ke branch (`git push origin fitur/nama-fitur`)
-5. Buka Pull Request — GitHub Actions akan otomatis menjalankan test & build
+Contributions are welcome.
+
+1. Fork the repository.
+2. Create a feature branch: `git checkout -b feature/your-feature`.
+3. Commit your changes: `git commit -m "feat: describe your change"`.
+4. Push the branch: `git push origin feature/your-feature`.
+5. Open a Pull Request — GitHub Actions runs the tests and build automatically.
+
+---
+
+## 📄 License
+
+Released under the **MIT License**. See [`LICENSE`](LICENSE) for the full text.
