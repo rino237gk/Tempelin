@@ -118,17 +118,6 @@ Yang dilakukan workflow:
 4. `cargo build --release --locked`
 5. Upload `tempelin.exe` sebagai artifact **`tempelin-windows-x64`** (bisa diunduh dari halaman run Actions)
 
-### Rilis otomatis
-
-Push tag berawalan `v` untuk membuat GitHub Release otomatis:
-
-```powershell
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-Workflow akan build release lalu melampirkan `tempelin.exe` ke GitHub Release tersebut.
-
 ---
 
 ## 📁 Struktur Proyek
