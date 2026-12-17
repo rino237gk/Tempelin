@@ -1,0 +1,54 @@
+# === Dokumen internal (tidak untuk dipublikasikan) ===
+ERD.md
+PLANNING.md
+
+# === Rust / Cargo ===
+/target/
+**/*.rs.bk
+Cargo.lock.bak
+vendor/
+
+# === Binary & artefak build ===
+*.exe
+*.pdb
+*.rlib
+*.rmeta
+*.d
+*.lib
+*.o
+*.a
+*.so
+*.dll
+*.msi
+*.msix
+*.zip
+
+# === File data lokal aplikasi ===
+*.json.bak
+notes.json
+notes.json.tmp
+tempelin.db
+tempelin.db-journal
+
+# === Editor & IDE ===
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+*.code-workspace
+
+# === OS ===
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# === Log & temp ===
+*.log
+*.tmp
+tmp/
+temp/
+
