@@ -13,6 +13,8 @@ pub struct AppSettings {
     pub default_theme_id: String,
     #[serde(default = "default_true")]
     pub show_word_count: bool,
+    #[serde(default)]
+    pub backup_dir: Option<String>,
     pub updated_at: String,
 }
 
@@ -34,6 +36,7 @@ impl Default for AppSettings {
             quick_capture_hotkey: default_quick_capture_hotkey(),
             default_theme_id: String::from("yellow"),
             show_word_count: true,
+            backup_dir: None,
             updated_at: now_iso8601(),
         }
     }

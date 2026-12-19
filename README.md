@@ -110,7 +110,7 @@
 
 | Component           | Crate / Technology                                       |
 | :------------------ | :------------------------------------------------------- |
-| GUI                 | `eframe` / `egui` 0.31 (multi-viewport, `glow` renderer) |
+| GUI                 | `eframe` / `egui` 0.31 (multi-viewport, Direct3D 12 with WARP preferred and OpenGL fallback) |
 | System tray         | `tray-icon`                                              |
 | Windows API         | `windows` (`windows-rs`)                                 |
 | Global hotkeys      | `global-hotkey`                                          |

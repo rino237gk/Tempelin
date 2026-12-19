@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 use uuid::Uuid;
 
+use crate::clipboard::ClipboardHistory;
 use crate::models::{Note, NoteTemplate, NoteTheme, format_reminder_local};
 use crate::ui::note_window::{
     handle_frameless_resize, paint_close_button_with_tooltip, paint_drag_grip,
@@ -53,6 +54,7 @@ pub enum MainPanelTab {
     Notes,
     Archive,
     Trash,
+    Clipboard,
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +75,10 @@ pub struct MainPanelActions {
     pub import_json: bool,
     pub add_custom_theme: Option<NoteTheme>,
     pub delete_custom_theme: Option<String>,
+    pub choose_backup_dir: bool,
+    pub clear_backup_dir: bool,
+    pub clipboard_note: Option<String>,
+    pub undo_trash: bool,
 }
 
 /// Returns `true` when `note` matches the search query across title, content, tags, or checklist labels.
@@ -259,6 +265,10 @@ pub fn render_main_panel(
     confirm_delete_id: &mut Option<String>,
     confirm_empty_trash: &mut bool,
     status_message: Option<&str>,
+    backup_dir: Option<&str>,
+    backup_error: Option<&str>,
+    clipboard: &ClipboardHistory,
+    can_undo_trash: bool,
 ) -> MainPanelActions {
     let mut actions = MainPanelActions::default();
 
@@ -273,31 +283,6 @@ pub fn render_main_panel(
         .filter(|n| !n.is_trashed() && n.is_archived)
         .count();
     let trash_count = notes.iter().filter(|n| n.is_trashed()).count();
-
-    let available_tags: Vec<String> = if *active_tab == MainPanelTab::Trash {
-        Vec::new()
-    } else {
-        let mut set = BTreeSet::new();
-        for note in notes {
-            let matches_tab = match *active_tab {
-                MainPanelTab::Notes => note.is_active(),
-                MainPanelTab::Archive => !note.is_trashed() && note.is_archived,
-                MainPanelTab::Trash => false,
-            };
-            if matches_tab {
-                for tag in &note.tags {
-                    set.insert(tag.clone());
-                }
-            }
-        }
-        set.into_iter().collect()
-    };
-
-    if let Some(tag) = selected_tag.as_deref()
-        && !available_tags.iter().any(|t| t == tag)
-    {
-        *selected_tag = None;
-    }
 
     let panel_frame = egui::Frame::new()
         .fill(bg_color)
@@ -384,6 +369,23 @@ pub fn render_main_panel(
                         if paint_new_note_button(ui, text_color).clicked() {
                             actions.new_note_template = Some(NoteTemplate::Blank);
                         }
+                        ui.menu_button("Pengaturan", |ui| {
+                            if let Some(path) = backup_dir {
+                                ui.label("Folder backup");
+                                ui.label(egui::RichText::new(path).small()).on_hover_text(path);
+                                if let Some(error) = backup_error {
+                                    ui.label(format!("Backup gagal. {error}"));
+                                }
+                            }
+                            if ui.button("Pilih Folder Backup…").clicked() {
+                                actions.choose_backup_dir = true;
+                                ui.close_menu();
+                            }
+                            if backup_dir.is_some() && ui.button("Nonaktifkan Backup").clicked() {
+                                actions.clear_backup_dir = true;
+                                ui.close_menu();
+                            }
+                        });
                     });
                 });
             });
@@ -396,7 +398,39 @@ pub fn render_main_panel(
             .shrink(10.0);
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+                render_tab_bar(
+                    ui,
+                    active_tab,
+                    active_count,
+                    archive_count,
+                    trash_count,
+                    selected_idx,
+                    confirm_delete_id,
+                    confirm_empty_trash,
+                );
+                ui.add_space(6.0);
+
                 let tab = *active_tab;
+                let viewing_clipboard = tab == MainPanelTab::Clipboard;
+                let available_tags: Vec<String> = notes
+                    .iter()
+                    .filter(|note| match tab {
+                        MainPanelTab::Notes => note.is_active(),
+                        MainPanelTab::Archive => !note.is_trashed() && note.is_archived,
+                        MainPanelTab::Trash | MainPanelTab::Clipboard => false,
+                    })
+                    .flat_map(|note| &note.tags)
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if !viewing_clipboard
+                    && let Some(tag) = selected_tag.as_deref()
+                    && !available_tags.iter().any(|t| t == tag)
+                {
+                    *selected_tag = None;
+                }
+
                 let mut filtered_indices: Vec<usize> = notes
                     .iter()
                     .enumerate()
@@ -405,6 +439,7 @@ pub fn render_main_panel(
                             MainPanelTab::Notes => note.is_active(),
                             MainPanelTab::Archive => !note.is_trashed() && note.is_archived,
                             MainPanelTab::Trash => note.is_trashed(),
+                            MainPanelTab::Clipboard => false,
                         };
                         let tag_match = selected_tag
                             .as_deref()
@@ -428,7 +463,7 @@ pub fn render_main_panel(
 
                 // Keyboard-first navigation (Up/Down/Enter/Esc) when custom theme editor is closed.
                 let mut nav_moved = false;
-                if !custom_theme_draft.open {
+                if !custom_theme_draft.open && !viewing_clipboard {
                     let (down, up, enter, esc) = ctx.input_mut(|i| {
                         (
                             i.consume_key(Modifiers::NONE, Key::ArrowDown),
@@ -462,6 +497,7 @@ pub fn render_main_panel(
                             MainPanelTab::Trash => {
                                 actions.restore_note = Some(note_id);
                             }
+                            MainPanelTab::Clipboard => {}
                         }
                     }
 
@@ -475,19 +511,9 @@ pub fn render_main_panel(
                     }
                 }
 
-                render_tab_bar(
-                    ui,
-                    active_tab,
-                    active_count,
-                    archive_count,
-                    trash_count,
-                    selected_idx,
-                    confirm_delete_id,
-                    confirm_empty_trash,
-                );
-                ui.add_space(6.0);
-
-                if render_search_bar(ctx, ui, search_query, just_opened, text_color) {
+                if !viewing_clipboard
+                    && render_search_bar(ctx, ui, search_query, just_opened, text_color)
+                {
                     *selected_idx = 0;
                 }
 
@@ -499,6 +525,14 @@ pub fn render_main_panel(
                 }
 
                 ui.add_space(8.0);
+
+                if can_undo_trash {
+                    ui.horizontal(|ui| {
+                        ui.label("Catatan dipindahkan ke Trash.");
+                        actions.undo_trash = ui.button("Undo").clicked();
+                    });
+                    ui.add_space(6.0);
+                }
 
                 if *active_tab == MainPanelTab::Trash && trash_count > 0 && !custom_theme_draft.open
                 {
@@ -513,6 +547,10 @@ pub fn render_main_panel(
                     Vec2::new(ui.available_width(), list_height),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
+                        if viewing_clipboard {
+                            render_clipboard(ui, clipboard, &mut actions);
+                            return;
+                        }
                         if custom_theme_draft.open {
                             egui::ScrollArea::vertical()
                                 .id_salt("custom_theme_scroll")
@@ -571,6 +609,7 @@ pub fn render_main_panel(
                                             is_selected,
                                             &mut actions,
                                         ),
+                                        MainPanelTab::Clipboard => unreachable!(),
                                         MainPanelTab::Archive => render_archive_card(
                                             ui,
                                             note,
@@ -657,6 +696,9 @@ pub fn render_main_panel(
                         {
                             custom_theme_draft.open = !custom_theme_draft.open;
                             custom_theme_draft.error = None;
+                            if custom_theme_draft.open && viewing_clipboard {
+                                *active_tab = MainPanelTab::Notes;
+                            }
                         }
                     });
 
@@ -675,6 +717,32 @@ pub fn render_main_panel(
     actions
 }
 
+fn render_clipboard(ui: &mut egui::Ui, history: &ClipboardHistory, actions: &mut MainPanelActions) {
+    history.set_visible(true);
+    let items = history.items();
+    if items.is_empty() {
+        ui.label("Riwayat clipboard kosong.");
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("clipboard_history")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for text in items.iter() {
+                ui.label(truncate_chars(text, 180));
+                ui.horizontal(|ui| {
+                    if ui.button("Copy").clicked() {
+                        ui.ctx().copy_text(text.clone());
+                    }
+                    if ui.button("Save as Note").clicked() {
+                        actions.clipboard_note = Some(text.clone());
+                    }
+                });
+                ui.separator();
+            }
+        });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_tab_bar(
     ui: &mut egui::Ui,
@@ -686,18 +754,18 @@ fn render_tab_bar(
     confirm_delete_id: &mut Option<String>,
     confirm_empty_trash: &mut bool,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let tabs = [
-            (MainPanelTab::Notes, format!("Notes ({active_count})"), 76.0),
+            (MainPanelTab::Notes, format!("Notes ({active_count})")),
             (
                 MainPanelTab::Archive,
                 format!("Archive ({archive_count})"),
-                86.0,
             ),
-            (MainPanelTab::Trash, format!("Trash ({trash_count})"), 76.0),
+            (MainPanelTab::Trash, format!("Trash ({trash_count})")),
+            (MainPanelTab::Clipboard, "Clipboard".to_owned()),
         ];
 
-        for (tab, label, min_w) in tabs {
+        for (tab, label) in tabs {
             let selected = *active_tab == tab;
             let btn = egui::Button::new(egui::RichText::new(label).size(11.5).strong())
                 .fill(if selected {
@@ -705,7 +773,7 @@ fn render_tab_bar(
                 } else {
                     Color32::from_rgb(0xE8, 0xE8, 0xE8)
                 })
-                .min_size(Vec2::new(min_w, 24.0));
+                .min_size(Vec2::new(0.0, 24.0));
 
             if ui.add(btn).clicked() && !selected {
                 *active_tab = tab;

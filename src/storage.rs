@@ -1,6 +1,8 @@
 use std::fs;
-use std::io;
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -16,6 +18,7 @@ pub struct Storage {
     path: PathBuf,
     dirty_since: Option<Instant>,
     debounce: Duration,
+    backup_worker: Option<BackupWorker>,
 }
 
 impl Storage {
@@ -34,6 +37,7 @@ impl Storage {
             path,
             dirty_since: None,
             debounce: Duration::from_millis(DEFAULT_DEBOUNCE_MS),
+            backup_worker: None,
         }
     }
 
@@ -47,31 +51,24 @@ impl Storage {
         &self.path
     }
 
-    /// Loads state from disk, or returns initial defaults if missing or corrupt.
+    pub fn backup_error(&self) -> Option<String> {
+        self.backup_worker.as_ref()?.error.lock().unwrap().clone()
+    }
+
+    /// Loads the primary store, recovering the last valid copy when needed.
     pub fn load(&self) -> StoreData {
-        if !self.path.exists() {
-            return StoreData::default_initial();
+        let mut data = read_store(&self.path)
+            .or_else(|_| {
+                let backup = self.path.with_extension("json.bak");
+                let data = read_store(&backup)?;
+                let _ = atomic_copy(&backup, &self.path);
+                Ok::<_, io::Error>(data)
+            })
+            .unwrap_or_else(|_| StoreData::default_initial());
+        if data.themes.is_empty() {
+            data.themes = default_themes();
         }
-
-        let raw = match fs::read_to_string(&self.path) {
-            Ok(content) => content,
-            Err(_) => return StoreData::default_initial(),
-        };
-
-        match serde_json::from_str::<StoreData>(&raw) {
-            Ok(mut data) => {
-                if data.themes.is_empty() {
-                    data.themes = default_themes();
-                }
-                data
-            }
-            Err(_) => {
-                // Preserve corrupt JSON before falling back so user data is not silently lost.
-                let backup_path = self.path.with_extension("json.bak");
-                let _ = fs::copy(&self.path, backup_path);
-                StoreData::default_initial()
-            }
-        }
+        data
     }
 
     /// Writes `data` atomically to disk using a sibling temporary file.
@@ -82,23 +79,22 @@ impl Storage {
             fs::create_dir_all(parent)?;
         }
 
-        let json = serde_json::to_string_pretty(data)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-
-        let tmp_path = self.path.with_extension("json.tmp");
-        fs::write(&tmp_path, json.as_bytes())?;
-
-        // `fs::rename` on Windows fails when the target file already exists.
-        if self.path.exists() {
-            let _ = fs::remove_file(&self.path);
+        match fs::read(&self.path) {
+            Ok(previous) if serde_json::from_slice::<StoreData>(&previous).is_ok() => {
+                atomic_write(&self.path.with_extension("json.bak"), |file| {
+                    file.write_all(&previous)
+                })?;
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
 
-        if fs::rename(&tmp_path, &self.path).is_err() {
-            fs::write(&self.path, json.as_bytes())?;
-            let _ = fs::remove_file(&tmp_path);
-        }
-
-        Ok(())
+        atomic_write(&self.path, |file| {
+            let mut writer = BufWriter::new(file);
+            serde_json::to_writer_pretty(&mut writer, data).map_err(io::Error::from)?;
+            writer.flush()
+        })
     }
 
     /// Marks the state dirty and resets the 500 ms debounce timer (true debounce).
@@ -121,17 +117,149 @@ impl Storage {
             return Ok(false);
         }
 
-        self.save(data)?;
-        self.dirty_since = None;
+        self.flush_now(data)?;
         Ok(true)
     }
 
     /// Immediately writes state to disk and clears any pending debounce timer.
     pub fn flush_now(&mut self, data: &StoreData) -> io::Result<()> {
-        self.save(data)?;
+        if let Err(err) = self.save(data) {
+            self.mark_dirty();
+            return Err(err);
+        }
         self.dirty_since = None;
+        let destination = data.settings.backup_dir.as_deref().map(PathBuf::from);
+        if destination.is_some() && self.backup_worker.is_none() {
+            self.backup_worker = Some(BackupWorker::new(self.path.clone())?);
+        }
+        if let Some(worker) = &self.backup_worker {
+            worker.schedule(destination);
+        }
         Ok(())
     }
+}
+
+fn read_store(path: &Path) -> io::Result<StoreData> {
+    let file = fs::File::open(path)?;
+    serde_json::from_reader(BufReader::new(file)).map_err(io::Error::from)
+}
+
+fn atomic_write(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut temporary_name = path.as_os_str().to_os_string();
+    temporary_name.push(".tmp");
+    let temporary_path = PathBuf::from(temporary_name);
+    let mut file = fs::File::create(&temporary_path)?;
+    write(&mut file)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temporary_path, path)
+}
+
+fn atomic_copy(source: &Path, destination: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(source)?;
+    atomic_write(destination, |file| io::copy(&mut source, file).map(|_| ()))
+}
+
+/// Coalesces saves into one pending backup while another copy is running.
+struct BackupWorker {
+    pending: Arc<Mutex<Option<PathBuf>>>,
+    error: Arc<Mutex<Option<String>>>,
+    wake: Option<mpsc::SyncSender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl BackupWorker {
+    fn new(source: PathBuf) -> io::Result<Self> {
+        let pending = Arc::new(Mutex::new(None::<PathBuf>));
+        let worker_pending = Arc::clone(&pending);
+        let error = Arc::new(Mutex::new(None));
+        let worker_error = Arc::clone(&error);
+        let (wake, receiver) = mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name("tempelin-backup".into())
+            .spawn(move || {
+                while receiver.recv().is_ok() {
+                    let destination = worker_pending.lock().unwrap().take();
+                    if let Some(destination) = destination {
+                        let result = sync_backup(&source, &destination);
+                        *worker_error.lock().unwrap() = result.err().map(|err| err.to_string());
+                    }
+                }
+            })?;
+        Ok(Self {
+            pending,
+            error,
+            wake: Some(wake),
+            thread: Some(thread),
+        })
+    }
+
+    fn schedule(&self, destination: Option<PathBuf>) {
+        *self.pending.lock().unwrap() = destination;
+        if let Some(wake) = &self.wake {
+            let _ = wake.try_send(());
+        }
+    }
+}
+
+impl Drop for BackupWorker {
+    fn drop(&mut self) {
+        self.wake.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn sync_backup(source: &Path, destination: &Path) -> io::Result<()> {
+    let source_dir = crate::images::data_dir_from_storage_path(source);
+    fs::create_dir_all(destination)?;
+    let canonical_source = source_dir.canonicalize()?;
+    let canonical_destination = destination.canonicalize()?;
+    if canonical_destination == canonical_source
+        || canonical_destination.starts_with(canonical_source.join("images"))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Pilih folder backup di luar folder data Tempelin dan images/.",
+        ));
+    }
+
+    // Hold the published JSON open so a further save cannot change this snapshot.
+    let mut notes = fs::File::open(source)?;
+    let target_images = destination.join("images");
+    fs::create_dir_all(&target_images)?;
+    match fs::read_dir(source_dir.join("images")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                let target = target_images.join(entry.file_name());
+                let metadata = entry.metadata()?;
+                if fs::metadata(&target).is_ok_and(|existing| {
+                    existing.len() == metadata.len()
+                        && existing
+                            .modified()
+                            .ok()
+                            .zip(metadata.modified().ok())
+                            .is_some_and(|(to, from)| to >= from)
+                }) {
+                    continue;
+                }
+                atomic_copy(&entry.path(), &target)?;
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    atomic_write(&destination.join("notes.json"), |file| {
+        io::copy(&mut notes, file).map(|_| ())
+    })
 }
 
 impl Default for Storage {
@@ -281,16 +409,50 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_json_creates_backup_and_falls_back() {
+    fn corrupt_primary_recovers_last_valid_backup() {
         let dir = temp_test_dir();
         let path = dir.join("notes.json");
-        fs::write(&path, "{ invalid json").expect("write corrupt json");
-
         let storage = Storage::with_path(path.clone());
-        let loaded = storage.load();
+        let original = StoreData::default_initial();
+        let mut latest = original.clone();
+        latest.notes[0].title = "Terbaru".into();
 
-        assert_eq!(loaded.notes.len(), 1);
-        assert!(path.with_extension("json.bak").exists());
+        storage.save(&original).expect("first save");
+        storage.save(&latest).expect("replace primary");
+        assert_eq!(storage.load(), latest);
+        assert!(!path.with_extension("json.tmp").exists());
+
+        fs::write(&path, "{ invalid json").expect("write corrupt json");
+        assert_eq!(storage.load(), original);
+        assert_eq!(read_store(&path).unwrap(), original);
+        assert_eq!(
+            read_store(&path.with_extension("json.bak")).unwrap(),
+            original
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debounced_cloud_backup_copies_notes_and_images_on_worker() {
+        let dir = temp_test_dir();
+        let local = dir.join("local");
+        let cloud = dir.join("cloud");
+        fs::create_dir_all(local.join("images")).unwrap();
+        fs::write(local.join("images/photo.png"), b"image bytes").unwrap();
+
+        let mut data = StoreData::default_initial();
+        data.settings.backup_dir = Some(cloud.to_string_lossy().into_owned());
+        let mut storage =
+            Storage::with_path(local.join("notes.json")).with_debounce(Duration::ZERO);
+        storage.mark_dirty();
+        assert!(storage.flush_if_due(&data).unwrap());
+        drop(storage); // Wait for the worker to consume its pending backup.
+
+        assert_eq!(read_store(&cloud.join("notes.json")).unwrap(), data);
+        assert_eq!(
+            fs::read(cloud.join("images/photo.png")).unwrap(),
+            b"image bytes"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -317,7 +479,11 @@ mod tests {
         assert!(!path.exists());
 
         thread::sleep(Duration::from_millis(50));
-        assert!(storage.flush_if_due(&data).expect("flush after quiet period"));
+        assert!(
+            storage
+                .flush_if_due(&data)
+                .expect("flush after quiet period")
+        );
         assert!(storage.remaining_debounce().is_none());
         assert!(path.exists());
 
@@ -340,7 +506,11 @@ mod tests {
 
         assert_eq!(purged, 1);
         assert_eq!(notes.len(), 2);
-        assert!(notes.iter().all(|n| n.title != "Catatan Baru" || n.deleted_at.is_some()));
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.title != "Catatan Baru" || n.deleted_at.is_some())
+        );
     }
 
     #[test]

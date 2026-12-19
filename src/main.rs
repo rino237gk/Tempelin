@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod clipboard;
 mod context_watcher;
 mod hotkey;
 mod images;
@@ -15,6 +16,7 @@ use eframe::egui;
 use single_instance::SingleInstance;
 
 use crate::app::{TempelinApp, viewport_title_for_note};
+use crate::models::StoreData;
 use crate::storage::Storage;
 use crate::ui::note_window::{COLLAPSED_HEIGHT, MIN_NOTE_HEIGHT, MIN_NOTE_WIDTH};
 
@@ -27,7 +29,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    let storage = Storage::new();
+    let mut storage = Storage::new();
     let mut data = storage.load();
     let monitors = win32::enumerate_monitor_work_areas();
     let mut repositioned = false;
@@ -54,7 +56,7 @@ fn main() -> eframe::Result<()> {
         }
     }
     if !storage.path().exists() || repositioned {
-        let _ = storage.save(&data);
+        let _ = storage.flush_now(&data);
     }
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -100,9 +102,68 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    run_tempelin(options, storage, data)
+}
+
+fn run_tempelin(
+    options: eframe::NativeOptions,
+    storage: Storage,
+    data: StoreData,
+) -> eframe::Result<()> {
+    #[cfg(windows)]
+    let (storage, data) = {
+        let mut state = Some((storage, data));
+        let result = eframe::run_native(
+            "Tempelin",
+            windows_renderer_options(options.clone()),
+            Box::new(|cc| {
+                let (storage, data) = state.take().expect("create Tempelin once");
+                Ok(Box::new(TempelinApp::new(cc, storage, data)))
+            }),
+        );
+        match (result, state) {
+            (Err(eframe::Error::Wgpu(_)), Some(state)) => state,
+            (result, _) => return result,
+        }
+    };
+
+    // Keep Glow available if Direct3D fails to initialize before Tempelin starts.
     eframe::run_native(
         "Tempelin",
-        options,
+        eframe::NativeOptions {
+            renderer: eframe::Renderer::Glow,
+            ..options
+        },
         Box::new(move |cc| Ok(Box::new(TempelinApp::new(cc, storage, data)))),
     )
+}
+
+#[cfg(windows)]
+fn windows_renderer_options(mut options: eframe::NativeOptions) -> eframe::NativeOptions {
+    use eframe::egui_wgpu::WgpuSetupCreateNew;
+    use std::sync::Arc;
+
+    let mut setup = WgpuSetupCreateNew::default();
+    setup.instance_descriptor.backends = wgpu::Backends::DX12;
+    // WARP has a smaller idle working set for our small, event-driven 2D windows.
+    // Use another compatible Direct3D adapter if WARP is unavailable.
+    setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+        adapters
+            .iter()
+            .filter(|adapter| surface.is_none_or(|surface| adapter.is_surface_supported(surface)))
+            .min_by_key(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu)
+            .cloned()
+            .ok_or_else(|| "No Direct3D 12 adapter supports the Tempelin window".into())
+    }));
+    let default_descriptor = setup.device_descriptor;
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut descriptor = default_descriptor(adapter);
+        descriptor.memory_hints = wgpu::MemoryHints::MemoryUsage;
+        descriptor
+    });
+
+    options.renderer = eframe::Renderer::Wgpu;
+    options.wgpu_options.wgpu_setup = setup.into();
+    options.wgpu_options.desired_maximum_frame_latency = Some(1);
+    options
 }

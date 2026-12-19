@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use crate::images::is_supported_image_extension;
+use crate::models::note::{NoteHistory, NoteSnapshot};
 use crate::models::{
     Note, NoteTheme, StyleKind, TextStyleFlags, TextStyleRun, clamp_font_size,
     count_words_and_chars, format_reminder_local, is_style_active_on_range,
@@ -37,12 +38,13 @@ pub enum DroppedImageInput {
     Bytes(Vec<u8>),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 pub struct EditorFormatState {
     pub last_selection: Option<(usize, usize)>,
     pub active_style: TextStyleFlags,
     pub last_caret: Option<usize>,
     pub manual_style_override: bool,
+    pub(crate) history: NoteHistory,
 }
 
 pub struct NoteUiPanels<'a> {
@@ -201,6 +203,29 @@ pub fn render_note_window(
     font_caps: LoadedFontCaps,
 ) -> NoteWindowActions {
     let mut actions = NoteWindowActions::default();
+    if !note.is_locked && apply_history_shortcuts(ctx, note, &mut panels.editor_state.history) {
+        let history = std::mem::take(&mut panels.editor_state.history);
+        *panels.editor_state = EditorFormatState {
+            history,
+            ..Default::default()
+        };
+        actions.changed = true;
+    }
+    let before = (!note.is_locked
+        && ctx.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { pressed: true, .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Cut
+                        | egui::Event::Ime(_)
+                        | egui::Event::PointerButton { .. }
+                )
+            })
+        }))
+    .then(|| NoteSnapshot::capture(note));
 
     let bg_color = parse_hex_color(&theme.bg_hex);
     let header_color = parse_hex_color(&theme.header_hex);
@@ -884,7 +909,35 @@ pub fn render_note_window(
             );
         });
 
+    if let Some(before) = before
+        && actions.changed
+    {
+        panels.editor_state.history.record(before, note);
+    }
     actions
+}
+
+fn apply_history_shortcuts(ctx: &egui::Context, note: &mut Note, history: &mut NoteHistory) -> bool {
+    ctx.input_mut(|i| {
+        if !i.focused {
+            return false;
+        }
+        let mut changed = false;
+        i.events.retain(|event| {
+            let egui::Event::Key { key, modifiers, pressed: true, .. } = event else {
+                return true;
+            };
+            let command = modifiers.matches_exact(Modifiers::COMMAND);
+            let redo = (*key == Key::Y && command)
+                || (*key == Key::Z && modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT));
+            if redo || (*key == Key::Z && command) {
+                changed |= history.step(note, redo);
+                return false;
+            }
+            true
+        });
+        changed
+    })
 }
 
 fn consume_formatting_shortcut(ctx: &egui::Context) -> Option<StyleKind> {
@@ -2416,6 +2469,43 @@ pub(crate) fn handle_frameless_resize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_viewport_consumes_undo_and_both_redo_shortcuts() {
+        let context = egui::Context::default();
+        let mut note = Note::new("yellow", 0);
+        let mut history = NoteHistory::default();
+        let before = NoteSnapshot::capture(&note);
+        note.content = "Baru".into();
+        history.record(before, &note);
+
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        for (key, modifiers, expected) in [
+            (Key::Z, ctrl, ""),
+            (Key::Y, ctrl, "Baru"),
+            (Key::Z, ctrl, ""),
+            (Key::Z, ctrl | Modifiers::SHIFT, "Baru"),
+        ] {
+            let _ = context.run(
+                egui::RawInput {
+                    focused: true,
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(apply_history_shortcuts(ctx, &mut note, &mut history));
+                    assert_eq!(note.content, expected);
+                    assert!(ctx.input(|input| input.events.is_empty()));
+                },
+            );
+        }
+    }
 
     #[test]
     fn build_rich_layout_job_maps_spans_and_plain_gaps() {

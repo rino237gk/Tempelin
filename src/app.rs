@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::clipboard::ClipboardHistory;
 use crate::context_watcher::ContextWatcher;
 use crate::hotkey::{HotkeyCommand, HotkeyController};
 use crate::images::{
@@ -67,6 +68,15 @@ struct ChildSpawnConfig {
 
 const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1800);
 const STATUS_BANNER_DURATION: Duration = Duration::from_secs(4);
+const TRASH_UNDO_DURATION: Duration = Duration::from_secs(6);
+
+struct TrashUndo {
+    note_id: String,
+    was_visible: bool,
+    was_archived: bool,
+    was_click_through: bool,
+    created_at: Instant,
+}
 
 #[derive(Debug, Default)]
 struct ViewportPassOutcome {
@@ -88,6 +98,7 @@ pub struct TempelinApp {
     hotkey: Option<HotkeyController>,
     reminder: ReminderScheduler,
     context_watcher: ContextWatcher,
+    clipboard: ClipboardHistory,
     root_hwnd: Arc<AtomicIsize>,
     win_style_applied: bool,
     applied_root_pinned: Option<bool>,
@@ -108,6 +119,7 @@ pub struct TempelinApp {
     confirm_delete_id: Option<String>,
     confirm_empty_trash: bool,
     status_message: Option<(String, Instant)>,
+    trash_undo: Option<TrashUndo>,
     main_panel_rect: Option<(f32, f32, f32, f32)>,
     focus_note_id: Option<String>,
     child_spawn_configs: HashMap<String, ChildSpawnConfig>,
@@ -135,16 +147,17 @@ pub struct TempelinApp {
 }
 
 impl TempelinApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, storage: Storage, mut data: StoreData) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, mut storage: Storage, mut data: StoreData) -> Self {
         let font_caps = configure_fonts(&cc.egui_ctx);
 
         if purge_expired_trash(&mut data.notes, TRASH_RETENTION_DAYS) > 0 {
-            let _ = storage.save(&data);
+            let _ = storage.flush_now(&data);
         }
 
         let actual_autostart = win32::is_autostart_enabled();
         if data.settings.autostart != actual_autostart {
             data.settings.autostart = actual_autostart;
+            storage.mark_dirty();
         }
 
         let initial_root_note = data
@@ -231,6 +244,7 @@ impl TempelinApp {
             hotkey,
             reminder,
             context_watcher,
+            clipboard: ClipboardHistory::new(cc.egui_ctx.clone()),
             root_hwnd,
             win_style_applied,
             applied_root_pinned: Some(initial_pinned),
@@ -251,6 +265,7 @@ impl TempelinApp {
             confirm_delete_id: None,
             confirm_empty_trash: false,
             status_message: None,
+            trash_undo: None,
             main_panel_rect: None,
             focus_note_id: None,
             child_spawn_configs: HashMap::new(),
@@ -646,10 +661,14 @@ impl TempelinApp {
     fn submit_quick_capture(&mut self, ctx: &egui::Context, text: String) {
         self.show_quick_capture = false;
         self.quick_capture_just_opened = false;
+        self.spawn_note_from_text(ctx, "Catatan Kilat", text);
+    }
+
+    fn spawn_note_from_text(&mut self, ctx: &egui::Context, title: &str, text: String) {
         let theme_id = self.data.settings.default_theme_id.clone();
         let active_count = self.data.notes.iter().filter(|n| n.is_active()).count();
         let mut note = Note::new(theme_id, active_count);
-        note.title = String::from("Catatan Kilat");
+        note.title = title.to_owned();
         note.content = text;
         note.is_visible = true;
         let note_id = note.id.clone();
@@ -699,10 +718,8 @@ impl TempelinApp {
                 TrayCommand::ToggleAutostart => self.toggle_autostart(),
                 TrayCommand::Exit => {
                     self.should_exit = true;
-                    let _ = self.storage.flush_now(&self.data);
-                    self.tray.take();
-                    self.hotkey.take();
-                    std::process::exit(0);
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                    return;
                 }
             }
         }
@@ -877,9 +894,17 @@ impl TempelinApp {
     }
 
     fn soft_delete_note_by_id(&mut self, note_id: &str) {
-        if let Some(note) = self.data.notes.iter_mut().find(|n| n.id == note_id) {
-            note.move_to_trash();
-        }
+        let Some(note) = self.data.notes.iter_mut().find(|n| n.id == note_id && !n.is_trashed()) else {
+            return;
+        };
+        self.trash_undo = Some(TrashUndo {
+            note_id: note_id.to_owned(),
+            was_visible: note.is_visible,
+            was_archived: note.is_archived,
+            was_click_through: note.is_click_through,
+            created_at: Instant::now(),
+        });
+        note.move_to_trash();
         self.clear_runtime_note_caches(note_id);
         if self.focus_note_id.as_deref() == Some(note_id) {
             self.focus_note_id = None;
@@ -887,7 +912,22 @@ impl TempelinApp {
         let _ = self.storage.flush_now(&self.data);
     }
 
+    fn undo_trash(&mut self) {
+        let Some(undo) = self.trash_undo.take() else {
+            return;
+        };
+        if let Some(note) = self.data.notes.iter_mut().find(|n| n.id == undo.note_id && n.is_trashed()) {
+            note.restore_from_trash();
+            note.is_visible = undo.was_visible;
+            note.is_archived = undo.was_archived;
+            note.is_click_through = undo.was_click_through;
+            self.pending_tool_window_sync = 3;
+            let _ = self.storage.flush_now(&self.data);
+        }
+    }
+
     fn restore_note_by_id(&mut self, note_id: &str) {
+        self.clear_trash_undo_for(note_id);
         if let Some(note) = self.data.notes.iter_mut().find(|n| n.id == note_id) {
             note.restore_from_trash();
             note.is_visible = true;
@@ -998,6 +1038,7 @@ impl TempelinApp {
     }
 
     fn clear_all_note_state(&mut self, note_id: &str) {
+        self.clear_trash_undo_for(note_id);
         self.clear_runtime_note_caches(note_id);
         self.theme_picker_open.remove(note_id);
         self.checklist_open.remove(note_id);
@@ -1016,6 +1057,12 @@ impl TempelinApp {
         }
         if self.focus_note_id.as_deref() == Some(note_id) {
             self.focus_note_id = None;
+        }
+    }
+
+    fn clear_trash_undo_for(&mut self, note_id: &str) {
+        if self.trash_undo.as_ref().is_some_and(|undo| undo.note_id == note_id) {
+            self.trash_undo = None;
         }
     }
 
@@ -1056,6 +1103,14 @@ impl TempelinApp {
         {
             match import_store_json(&path) {
                 Ok(imported) => {
+                    for incoming in &imported.notes {
+                        if self.data.notes.iter().any(|note| {
+                            note.id == incoming.id && note.updated_at < incoming.updated_at
+                        }) {
+                            self.editor_states.remove(&incoming.id);
+                            self.clear_trash_undo_for(&incoming.id);
+                        }
+                    }
                     let count = merge_imported_data(&mut self.data, imported);
                     let _ = self.storage.flush_now(&self.data);
                     self.pending_tool_window_sync = 3;
@@ -1064,6 +1119,14 @@ impl TempelinApp {
                 }
                 Err(err) => self.set_status(err),
             }
+        }
+    }
+
+    fn set_backup_dir(&mut self, directory: Option<String>) {
+        if directory != self.data.settings.backup_dir {
+            self.data.settings.backup_dir = directory;
+            self.data.settings.updated_at = now_iso8601();
+            self.storage.mark_dirty();
         }
     }
 
@@ -1104,6 +1167,9 @@ impl eframe::App for TempelinApp {
         {
             self.status_message = None;
         }
+        if self.trash_undo.as_ref().is_some_and(|undo| undo.created_at.elapsed() >= TRASH_UNDO_DURATION) {
+            self.trash_undo = None;
+        }
         self.copied_feedback
             .retain(|_, copied_at| copied_at.elapsed() < COPY_FEEDBACK_DURATION);
 
@@ -1111,6 +1177,10 @@ impl eframe::App for TempelinApp {
         let mut archive_note_ids: Vec<String> = Vec::new();
         let mut unarchive_note_id: Option<String> = None;
         let mut soft_delete_note_id: Option<String> = None;
+        let mut undo_trash_requested = false;
+        let mut clipboard_note: Option<String> = None;
+        let mut choose_backup_dir = false;
+        let mut clear_backup_dir = false;
         let mut restore_note_id: Option<String> = None;
         let mut delete_forever_id: Option<String> = None;
         let mut empty_trash_requested = false;
@@ -1149,6 +1219,7 @@ impl eframe::App for TempelinApp {
                 }
 
                 let status_str = self.status_message.as_ref().map(|(s, _)| s.as_str());
+                let backup_error = self.storage.backup_error();
                 let panel_actions = render_main_panel(
                     ctx,
                     &self.data.notes,
@@ -1162,7 +1233,15 @@ impl eframe::App for TempelinApp {
                     &mut self.confirm_delete_id,
                     &mut self.confirm_empty_trash,
                     status_str,
+                    self.data.settings.backup_dir.as_deref(),
+                    backup_error.as_deref(),
+                    &self.clipboard,
+                    self.trash_undo.is_some(),
                 );
+                undo_trash_requested = panel_actions.undo_trash;
+                clipboard_note = panel_actions.clipboard_note;
+                choose_backup_dir = panel_actions.choose_backup_dir;
+                clear_backup_dir = panel_actions.clear_backup_dir;
                 if panel_actions.close_panel {
                     close_main_panel_requested = true;
                 }
@@ -1510,6 +1589,21 @@ impl eframe::App for TempelinApp {
         // 3. Apply deferred state transitions cleanly
         let mut needs_reconcile = false;
 
+        if let Some(text) = clipboard_note {
+            self.spawn_note_from_text(ctx, "Catatan Clipboard", text);
+        }
+        if choose_backup_dir {
+            let mut dialog = rfd::FileDialog::new().set_title("Pilih Folder Backup Tempelin");
+            if let Some(directory) = &self.data.settings.backup_dir {
+                dialog = dialog.set_directory(directory);
+            }
+            if let Some(directory) = dialog.pick_folder() {
+                self.set_backup_dir(Some(directory.to_string_lossy().into_owned()));
+            }
+        } else if clear_backup_dir {
+            self.set_backup_dir(None);
+        }
+
         if let Some(text) = quick_capture_submit {
             self.submit_quick_capture(ctx, text);
         } else if quick_capture_cancel {
@@ -1611,8 +1705,16 @@ impl eframe::App for TempelinApp {
             self.unarchive_note_by_id(&id, false);
         }
 
+        if undo_trash_requested {
+            self.undo_trash();
+            needs_reconcile = true;
+        }
         if let Some(id) = soft_delete_note_id {
             self.soft_delete_note_by_id(&id);
+            if !self.show_main_panel {
+                self.open_main_panel(ctx);
+            }
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
             needs_reconcile = true;
         }
 
@@ -1643,6 +1745,9 @@ impl eframe::App for TempelinApp {
         if needs_reconcile {
             self.reconcile_root_mode(ctx);
         }
+        self.clipboard.set_visible(
+            self.root_mode == RootMode::MainPanel && self.main_panel_tab == MainPanelTab::Clipboard,
+        );
 
         if let Some(tray) = &mut self.tray {
             tray.sync_quick_list(&self.data.notes);
@@ -1662,6 +1767,10 @@ impl eframe::App for TempelinApp {
             let rem = STATUS_BANNER_DURATION.saturating_sub(status_at.elapsed());
             next_repaint = Some(next_repaint.map_or(rem, |cur| cur.min(rem)));
         }
+        if let Some(undo) = &self.trash_undo {
+            let rem = TRASH_UNDO_DURATION.saturating_sub(undo.created_at.elapsed());
+            next_repaint = Some(next_repaint.map_or(rem, |cur| cur.min(rem)));
+        }
         for copied_at in self.copied_feedback.values() {
             let rem = COPY_FEEDBACK_DURATION.saturating_sub(copied_at.elapsed());
             next_repaint = Some(next_repaint.map_or(rem, |cur| cur.min(rem)));
@@ -1672,7 +1781,9 @@ impl eframe::App for TempelinApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let _ = self.storage.flush_now(&self.data);
+        if self.storage.remaining_debounce().is_some() {
+            let _ = self.storage.flush_now(&self.data);
+        }
         self.tray.take();
         self.hotkey.take();
     }

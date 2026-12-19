@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -158,6 +160,116 @@ pub struct Note {
     pub is_privacy_blur: bool,
     #[serde(default)]
     pub pinned_process: Option<String>,
+}
+
+const NOTE_HISTORY_LIMIT: usize = 30;
+
+pub(crate) struct NoteSnapshot {
+    title: String,
+    content: String,
+    style_runs: Vec<TextStyleRun>,
+    checklist: Vec<ChecklistItem>,
+}
+
+impl NoteSnapshot {
+    pub fn capture(note: &Note) -> Self {
+        Self {
+            title: note.title.clone(),
+            content: note.content.clone(),
+            style_runs: note.style_runs.clone(),
+            checklist: note.checklist.clone(),
+        }
+    }
+
+    fn matches(&self, note: &Note) -> bool {
+        self.title == note.title
+            && self.content == note.content
+            && self.style_runs == note.style_runs
+            && self.checklist == note.checklist
+    }
+
+    fn swap_with(&mut self, note: &mut Note) {
+        std::mem::swap(&mut self.title, &mut note.title);
+        std::mem::swap(&mut self.content, &mut note.content);
+        std::mem::swap(&mut self.style_runs, &mut note.style_runs);
+        std::mem::swap(&mut self.checklist, &mut note.checklist);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct NoteHistory {
+    past: VecDeque<NoteSnapshot>,
+    future: Vec<NoteSnapshot>,
+}
+
+impl NoteHistory {
+    pub fn record(&mut self, before: NoteSnapshot, note: &Note) {
+        if before.matches(note) {
+            return;
+        }
+        if self.past.len() == NOTE_HISTORY_LIMIT {
+            self.past.pop_front();
+        }
+        self.past.push_back(before);
+        self.future.clear();
+    }
+
+    pub fn step(&mut self, note: &mut Note, redo: bool) -> bool {
+        let snapshot = if redo {
+            self.future.pop()
+        } else {
+            self.past.pop_back()
+        };
+        let Some(mut snapshot) = snapshot else {
+            return false;
+        };
+
+        snapshot.swap_with(note);
+        if redo {
+            self.past.push_back(snapshot);
+        } else {
+            self.future.push(snapshot);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn note_history_restores_styles_and_checklist_and_discards_redo_after_edit() {
+    let mut note = Note::new("yellow", 0);
+    let mut history = NoteHistory::default();
+    let before = NoteSnapshot::capture(&note);
+    note.content = "Kopi".into();
+    note.style_runs = vec![TextStyleFlags { bold: true, ..Default::default() }.to_run(0, 4)];
+    note.add_checklist_item("Beli kopi");
+    history.record(before, &note);
+    note.is_pinned = true;
+
+    assert!(history.step(&mut note, false));
+    assert!(note.content.is_empty() && note.style_runs.is_empty() && note.checklist.is_empty());
+    assert!(note.is_pinned);
+    assert!(history.step(&mut note, true));
+    assert_eq!(note.content, "Kopi");
+    assert!(note.style_runs[0].bold);
+    assert_eq!(note.checklist[0].label, "Beli kopi");
+
+    assert!(history.step(&mut note, false));
+    let before = NoteSnapshot::capture(&note);
+    note.title = "Judul baru".into();
+    history.record(before, &note);
+    assert!(!history.step(&mut note, true));
+
+    for n in 0..=NOTE_HISTORY_LIMIT {
+        let before = NoteSnapshot::capture(&note);
+        note.title = n.to_string();
+        history.record(before, &note);
+    }
+    for _ in 0..NOTE_HISTORY_LIMIT {
+        assert!(history.step(&mut note, false));
+    }
+    assert_eq!(note.title, "0");
+    assert!(!history.step(&mut note, false));
 }
 
 fn default_opacity() -> f32 {

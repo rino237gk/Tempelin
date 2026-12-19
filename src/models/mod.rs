@@ -43,6 +43,14 @@ mod tests {
     use crate::models::note::ChecklistItem;
 
     #[test]
+    fn legacy_settings_load_without_backup_directory() {
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("backup_dir");
+        let settings: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert!(settings.backup_dir.is_none());
+    }
+
+    #[test]
     fn store_data_json_roundtrip_matches_erd_fields() {
         let mut data = StoreData::default_initial();
         let note_id = data.notes[0].id.clone();
