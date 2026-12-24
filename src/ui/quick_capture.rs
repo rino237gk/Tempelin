@@ -2,7 +2,7 @@ use eframe::egui;
 use eframe::egui::{Color32, CornerRadius, Key, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::ui::note_window::paint_close_button_with_tooltip;
-use crate::ui::theme::contrasting_text_color;
+use crate::ui::theme::{bold_font, contrasting_text_color, style_surface};
 
 pub const QUICK_CAPTURE_WIDTH: f32 = 420.0;
 pub const QUICK_CAPTURE_HEIGHT: f32 = 96.0;
@@ -29,7 +29,7 @@ fn quick_capture_palette(dark_mode: bool) -> QuickCapturePalette {
             bg,
             input_bg: Color32::from_rgb(0x1A, 0x1A, 0x1A),
             header,
-            border: Color32::from_rgb(0x6E, 0x5C, 0x2E),
+            border: Color32::from_white_alpha(36),
             text: contrasting_text_color(bg),
             header_text: contrasting_text_color(header),
             hint: Color32::from_rgb(0x9E, 0x9E, 0x9E),
@@ -43,10 +43,10 @@ fn quick_capture_palette(dark_mode: bool) -> QuickCapturePalette {
             bg,
             input_bg: Color32::WHITE,
             header,
-            border: Color32::from_rgb(0xD8, 0xC2, 0x6A),
+            border: Color32::from_black_alpha(32),
             text: contrasting_text_color(bg),
             header_text: contrasting_text_color(header),
-            hint: Color32::from_rgb(0x7A, 0x7A, 0x7A),
+            hint: Color32::from_rgb(0x61, 0x66, 0x70),
             selection_bg: Color32::from_rgb(0xFF, 0xE0, 0x82),
             selection_stroke: Color32::from_rgb(0xB2, 0x8A, 0x1E),
         }
@@ -79,14 +79,15 @@ pub fn render_quick_capture(
     let panel_frame = egui::Frame::new()
         .fill(palette.bg)
         .inner_margin(0.0)
-        .stroke(Stroke::new(1.5_f32, palette.border));
+        .stroke(Stroke::new(1.0_f32, palette.border));
 
     egui::CentralPanel::default()
         .frame(panel_frame)
         .show(ctx, |ui| {
+            style_surface(ui, text_color);
             let full_rect = ui.max_rect();
             let header_rect =
-                Rect::from_min_size(full_rect.min, Vec2::new(full_rect.width(), 28.0));
+                Rect::from_min_size(full_rect.min, Vec2::new(full_rect.width(), 32.0));
             ui.painter().rect_filled(header_rect, 0.0, palette.header);
             ui.painter().line_segment(
                 [
@@ -103,11 +104,10 @@ pub fn render_quick_capture(
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(header_rect), |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     ui.label(
                         RichText::new("Quick Capture — Enter simpan, Esc batal")
-                            .size(11.5)
-                            .strong()
+                            .font(bold_font(12.0))
                             .color(header_text_color),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -125,7 +125,7 @@ pub fn render_quick_capture(
                 Pos2::new(full_rect.left(), header_rect.bottom()),
                 full_rect.max,
             )
-            .shrink(10.0);
+            .shrink(12.0);
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
                 let visuals = ui.visuals_mut();
@@ -137,11 +137,15 @@ pub fn render_quick_capture(
                 ui.horizontal_centered(|ui| {
                     let input_id = ui.id().with("quick_capture_input");
                     let input_w = (ui.available_width() - 68.0).max(120.0);
-                    let resp = ui.add_sized(
-                        [input_w, 32.0],
+                    let resp = ui.add(
                         egui::TextEdit::singleline(draft)
+                            .horizontal_align(egui::Align::LEFT)
+                            .vertical_align(egui::Align::Center)
+                            .desired_width(input_w - 16.0)
+                            .min_size(Vec2::new(input_w, 32.0))
+                            .margin(egui::Margin::symmetric(8, 4))
                             .id(input_id)
-                            .font(egui::FontId::proportional(14.5))
+                            .font(egui::FontId::proportional(14.0))
                             .text_color(text_color)
                             .background_color(palette.input_bg)
                             .hint_text(
@@ -160,14 +164,13 @@ pub fn render_quick_capture(
                         .add(
                             egui::Button::new(
                                 RichText::new("Simpan")
-                                    .size(12.0)
-                                    .strong()
+                                    .font(bold_font(12.0))
                                     .color(header_text_color),
                             )
                             .fill(palette.header)
                             .stroke(Stroke::new(1.0_f32, palette.border))
-                            .corner_radius(CornerRadius::same(4))
-                            .min_size(Vec2::new(60.0, 30.0)),
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(Vec2::new(64.0, 32.0)),
                         )
                         .clicked();
 

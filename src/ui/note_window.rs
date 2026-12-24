@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use eframe::egui;
 use eframe::egui::{
-    Color32, CornerRadius, CursorIcon, FontFamily, FontId, Key, Modifiers, Pos2, Rect,
-    ResizeDirection, RichText, Sense, Stroke, TextFormat, Vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Key, Modifiers, Pos2,
+    Rect, ResizeDirection, RichText, Sense, Stroke, TextFormat, Vec2,
 };
 
 use crate::images::is_supported_image_extension;
@@ -16,20 +17,22 @@ use crate::models::{
     sync_style_runs_for_edit, toggle_style_on_range,
 };
 use crate::ui::theme::{
-    FONT_FAMILY_BOLD, FONT_FAMILY_BOLD_ITALIC, FONT_FAMILY_ITALIC, LoadedFontCaps, darken,
-    parse_hex_color,
+    FONT_FAMILY_BOLD, FONT_FAMILY_BOLD_ITALIC, FONT_FAMILY_ITALIC, LoadedFontCaps, bold_font,
+    darken, parse_hex_color, readable_text, style_surface,
 };
 
-pub const HEADER_HEIGHT: f32 = 30.0;
-pub const COLLAPSED_HEIGHT: f32 = 32.0;
+pub const HEADER_HEIGHT: f32 = 32.0;
+pub const COLLAPSED_HEIGHT: f32 = HEADER_HEIGHT + 2.0;
 pub const MIN_NOTE_WIDTH: f32 = 200.0;
 pub const MIN_NOTE_HEIGHT: f32 = 160.0;
 
-const SWATCH_BAR_HEIGHT: f32 = 28.0;
-const TAG_BAR_HEIGHT: f32 = 30.0;
+const SWATCH_BAR_HEIGHT: f32 = 32.0;
+const TAG_BAR_HEIGHT: f32 = 32.0;
 const REMINDER_BAR_HEIGHT: f32 = 56.0;
 const APP_PIN_BAR_HEIGHT: f32 = 56.0;
-const TOOLBAR_HEIGHT: f32 = 28.0;
+const HEADER_BUTTON: f32 = 24.0;
+const TOOLBAR_HEIGHT: f32 = 36.0;
+const TASK_HEIGHT: f32 = 28.0;
 const RESIZE_MARGIN: f32 = 6.0;
 
 #[derive(Debug, Clone)]
@@ -95,10 +98,19 @@ pub fn build_rich_layout_job(
     font_size: f32,
     font_caps: LoadedFontCaps,
 ) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
+    let mut job = egui::text::LayoutJob {
+        halign: Align::LEFT,
+        justify: false,
+        ..Default::default()
+    };
     job.wrap.max_width = wrap_width;
 
-    if text.is_empty() {
+    if style_runs.is_empty() || text.is_empty() {
+        job.append(
+            text,
+            0.0,
+            text_format_for_flags(TextStyleFlags::default(), text_color, font_size, font_caps),
+        );
         return job;
     }
 
@@ -122,12 +134,7 @@ pub fn build_rich_layout_job(
             job.append(
                 slice,
                 0.0,
-                text_format_for_flags(
-                    TextStyleFlags::default(),
-                    text_color,
-                    font_size,
-                    font_caps,
-                ),
+                text_format_for_flags(TextStyleFlags::default(), text_color, font_size, font_caps),
             );
         }
 
@@ -145,12 +152,7 @@ pub fn build_rich_layout_job(
         job.append(
             slice,
             0.0,
-            text_format_for_flags(
-                TextStyleFlags::default(),
-                text_color,
-                font_size,
-                font_caps,
-            ),
+            text_format_for_flags(TextStyleFlags::default(), text_color, font_size, font_caps),
         );
     }
 
@@ -229,8 +231,10 @@ pub fn render_note_window(
 
     let bg_color = parse_hex_color(&theme.bg_hex);
     let header_color = parse_hex_color(&theme.header_hex);
-    let text_color = parse_hex_color(&theme.text_hex);
-    let border_color = darken(header_color, 0.22);
+    let preferred = parse_hex_color(&theme.text_hex);
+    let text_color = readable_text(bg_color, preferred);
+    let header_ink = readable_text(header_color, preferred);
+    let border_color = text_color.gamma_multiply(0.16);
 
     let panel_frame = egui::Frame::new()
         .fill(bg_color)
@@ -240,6 +244,7 @@ pub fn render_note_window(
     egui::CentralPanel::default()
         .frame(panel_frame)
         .show(ctx, |ui| {
+            style_surface(ui, text_color);
             let full_rect = ui.max_rect();
             handle_frameless_resize(ctx, ui, full_rect, note.is_collapsed);
 
@@ -350,7 +355,8 @@ pub fn render_note_window(
                 ui.separator();
                 if ui
                     .button(
-                        RichText::new("Pindahkan ke Trash").color(Color32::from_rgb(198, 40, 40)),
+                        RichText::new("Pindahkan ke Trash")
+                            .color(super::theme::PanelColors::new(ui.visuals().dark_mode).danger),
                     )
                     .clicked()
                 {
@@ -359,156 +365,117 @@ pub fn render_note_window(
                 }
             });
 
-            let show_opacity_badge = note.opacity < 0.995;
-            let show_ghost_badge = note.is_click_through;
-            let show_blur_badge = note.is_privacy_blur;
-            let show_app_badge = note.pinned_process.is_some();
-            ui.scope_builder(egui::UiBuilder::new().max_rect(header_rect), |ui| {
+            // Reserve exactly six action slots. Copy feedback never changes the title width.
+            let inner = header_rect.shrink2(Vec2::new(8.0, 0.0));
+            let split = inner.right() - 6.0 * HEADER_BUTTON;
+            let title_rect = Rect::from_min_max(inner.min, Pos2::new(split - 2.0, inner.bottom()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(title_rect), |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(8.0);
-                    paint_drag_grip(ui, text_color);
-                    ui.add_space(4.0);
-
-                    let right_controls_width = 128.0
-                        + if panels.copied_recently { 36.0 } else { 0.0 }
-                        + if show_opacity_badge { 32.0 } else { 0.0 }
-                        + if show_ghost_badge { 42.0 } else { 0.0 }
-                        + if show_blur_badge { 34.0 } else { 0.0 }
-                        + if show_app_badge { 28.0 } else { 0.0 };
-                    let title_width = (ui.available_width() - right_controls_width).max(32.0);
-
-                    if note.is_locked {
-                        let mut ro_title = note.title.as_str();
-                        ui.add_sized(
-                            [title_width, 20.0],
-                            egui::TextEdit::singleline(&mut ro_title)
-                                .frame(false)
-                                .text_color(text_color)
-                                .hint_text(
-                                    RichText::new("Judul terkunci")
-                                        .color(text_color.gamma_multiply(0.55)),
-                                ),
+                    paint_drag_grip(ui, header_ink);
+                    let mut width = ui.available_width();
+                    if width >= 96.0 && (note.is_click_through || note.opacity < 0.995) {
+                        let status = if note.is_click_through {
+                            String::from("Ghost")
+                        } else {
+                            format!("{:.0}%", note.opacity * 100.0)
+                        };
+                        ui.painter().text(
+                            title_rect.right_center(),
+                            Align2::RIGHT_CENTER,
+                            status,
+                            FontId::proportional(11.0),
+                            header_ink,
                         );
-                    } else {
-                        let title_resp = ui.add_sized(
-                            [title_width, 20.0],
-                            egui::TextEdit::singleline(&mut note.title)
-                                .frame(false)
-                                .text_color(text_color)
-                                .hint_text(
-                                    RichText::new("Judul catatan...")
-                                        .color(text_color.gamma_multiply(0.55)),
-                                ),
-                        );
-                        if title_resp.changed() {
-                            actions.changed = true;
-                        }
+                        width -= 36.0;
                     }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(6.0);
-
-                        if paint_close_button_with_tooltip(
-                            ui,
-                            text_color,
-                            "Sembunyikan catatan (tetap tersimpan)",
-                        )
-                        .clicked()
-                        {
-                            actions.hide_note = true;
+                    let title_id = ui.id().with(("title", &note.id));
+                    let focused = ui.memory(|m| m.has_focus(title_id));
+                    let mut layout_title = |ui: &egui::Ui, title: &str, w: f32| {
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            title.to_owned(),
+                            bold_font(13.0),
+                            header_ink,
+                        );
+                        job.halign = Align::LEFT;
+                        if !focused || note.is_locked {
+                            job.wrap.max_width = w;
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
                         }
-
-                        if paint_pin_button(ui, note.is_pinned, header_color, text_color).clicked()
-                        {
-                            actions.toggle_pin = true;
-                        }
-
-                        if paint_collapse_button(ui, note.is_collapsed, text_color).clicked() {
-                            actions.toggle_collapse = true;
-                        }
-
-                        if paint_lock_button(ui, note.is_locked, header_color, text_color).clicked()
-                        {
-                            actions.toggle_lock = true;
-                        }
-
-                        if paint_theme_button(
-                            ui,
-                            bg_color,
-                            header_color,
-                            text_color,
-                            *panels.theme_picker_open && !note.is_collapsed,
-                        )
-                        .clicked()
-                        {
-                            if note.is_collapsed {
-                                if let Some(next_id) = next_theme_id(themes, &note.theme_id) {
-                                    actions.selected_theme_id = Some(next_id);
-                                }
-                            } else {
-                                let next = !*panels.theme_picker_open;
-                                *panels.theme_picker_open = next;
-                                if next {
-                                    *panels.tag_editor_open = false;
-                                    *panels.reminder_editor_open = false;
-                                    *panels.app_pin_editor_open = false;
-                                }
-                            }
-                        }
-
-                        if paint_copy_button(
-                            ui,
-                            panels.copied_recently,
-                            header_color,
-                            text_color,
-                        )
-                        .clicked()
-                        {
-                            actions.copy_requested = true;
-                        }
-
-                        if show_opacity_badge {
-                            let pct = (note.opacity * 100.0).round() as u8;
-                            ui.label(
-                                RichText::new(format!("{pct}%"))
-                                    .size(10.5)
-                                    .color(text_color.gamma_multiply(0.75)),
-                            )
-                            .on_hover_text("Scroll di header untuk atur transparansi (30%-100%)");
-                        }
-
-                        if show_ghost_badge {
-                            ui.label(
-                                RichText::new("GHOST")
-                                    .size(9.5)
-                                    .strong()
-                                    .color(text_color.gamma_multiply(0.75)),
-                            )
-                            .on_hover_text("Ghost Mode aktif — matikan lewat Notes Manager");
-                        }
-
-                        if show_blur_badge {
-                            ui.label(
-                                RichText::new("BLUR")
-                                    .size(9.5)
-                                    .strong()
-                                    .color(text_color.gamma_multiply(0.75)),
-                            )
-                            .on_hover_text("Privacy Blur aktif — arahkan kursor untuk mengintip isi");
-                        }
-
-                        if let Some(proc_name) = &note.pinned_process {
-                            ui.label(
-                                RichText::new("APP")
-                                    .size(9.5)
-                                    .strong()
-                                    .color(text_color.gamma_multiply(0.75)),
-                            )
-                            .on_hover_text(format!("Tampil otomatis saat {proc_name} aktif"));
-                        }
-                    });
+                        ui.fonts(|f| f.layout_job(job))
+                    };
+                    let mut read_only = note.title.as_str();
+                    let title: &mut dyn egui::TextBuffer = if note.is_locked {
+                        &mut read_only
+                    } else {
+                        &mut note.title
+                    };
+                    ui.visuals_mut().text_cursor.stroke.color = header_ink;
+                    let response = ui.add(
+                        egui::TextEdit::singleline(title)
+                            .id(title_id)
+                            .font(bold_font(13.0))
+                            .frame(false)
+                            .margin(0)
+                            .horizontal_align(Align::LEFT)
+                            .desired_width(width)
+                            .layouter(&mut layout_title)
+                            .hint_text(
+                                RichText::new(if note.is_locked {
+                                    "Terkunci"
+                                } else {
+                                    "Judul…"
+                                })
+                                .font(bold_font(13.0))
+                                .color(header_ink.gamma_multiply(0.78)),
+                            ),
+                    );
+                    actions.changed |= response.changed();
+                    if !focused && !note.title.is_empty() {
+                        response.on_hover_text(&note.title);
+                    }
                 });
             });
+            let controls = Rect::from_min_max(Pos2::new(split, inner.top()), inner.max);
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(controls)
+                    .layout(egui::Layout::right_to_left(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    actions.hide_note |=
+                        paint_close_button_with_tooltip(ui, header_ink, "Sembunyikan catatan")
+                            .clicked();
+                    actions.toggle_pin |=
+                        paint_pin_button(ui, note.is_pinned, header_ink).clicked();
+                    actions.toggle_collapse |=
+                        paint_collapse_button(ui, note.is_collapsed, header_ink).clicked();
+                    actions.toggle_lock |=
+                        paint_lock_button(ui, note.is_locked, header_ink).clicked();
+                    if paint_theme_button(
+                        ui,
+                        bg_color,
+                        header_ink,
+                        *panels.theme_picker_open && !note.is_collapsed,
+                    )
+                    .clicked()
+                    {
+                        if note.is_collapsed {
+                            actions.selected_theme_id = next_theme_id(themes, &note.theme_id);
+                        } else {
+                            *panels.theme_picker_open = !*panels.theme_picker_open;
+                            if *panels.theme_picker_open {
+                                *panels.tag_editor_open = false;
+                                *panels.reminder_editor_open = false;
+                                *panels.app_pin_editor_open = false;
+                            }
+                        }
+                    }
+                    actions.copy_requested =
+                        paint_copy_button(ui, panels.copied_recently, header_color, header_ink)
+                            .clicked();
+                },
+            );
 
             if note.is_collapsed {
                 return;
@@ -531,53 +498,68 @@ pub fn render_note_window(
                         Pos2::new(swatch_rect.left(), swatch_rect.bottom()),
                         Pos2::new(swatch_rect.right(), swatch_rect.bottom()),
                     ],
-                    Stroke::new(1.0_f32, border_color.gamma_multiply(0.5)),
+                    Stroke::new(1.0_f32, border_color),
                 );
 
-                ui.scope_builder(egui::UiBuilder::new().max_rect(swatch_rect), |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.add_space(10.0);
-                        for candidate in themes {
-                            let is_active = candidate.id == note.theme_id;
-                            let swatch_fill = parse_hex_color(&candidate.header_hex);
-                            let (btn_rect, resp) =
-                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                            let resp = resp.on_hover_text(&candidate.name);
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(swatch_rect.shrink2(Vec2::new(8.0, 0.0))),
+                    |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt(("swatches", &note.id))
+                            .show(ui, |ui| {
+                                ui.horizontal_centered(|ui| {
+                                    for candidate in themes {
+                                        let is_active = candidate.id == note.theme_id;
+                                        let swatch_fill = parse_hex_color(&candidate.header_hex);
+                                        let (btn_rect, resp) = ui
+                                            .allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                                        let resp = resp.on_hover_text(&candidate.name);
 
-                            let radius = if resp.hovered() || is_active { 7.5 } else { 6.5 };
-                            ui.painter()
-                                .circle_filled(btn_rect.center(), radius, swatch_fill);
+                                        let radius = if resp.hovered() || is_active {
+                                            7.5
+                                        } else {
+                                            6.5
+                                        };
+                                        ui.painter().circle_filled(
+                                            btn_rect.center(),
+                                            radius,
+                                            swatch_fill,
+                                        );
 
-                            if is_active {
-                                ui.painter().circle_stroke(
-                                    btn_rect.center(),
-                                    8.5,
-                                    Stroke::new(1.6_f32, text_color),
-                                );
-                            } else if resp.hovered() {
-                                ui.painter().circle_stroke(
-                                    btn_rect.center(),
-                                    8.5,
-                                    Stroke::new(1.2_f32, text_color.gamma_multiply(0.6)),
-                                );
-                            }
+                                        if is_active {
+                                            ui.painter().circle_stroke(
+                                                btn_rect.center(),
+                                                8.5,
+                                                Stroke::new(1.6_f32, text_color),
+                                            );
+                                        } else if resp.hovered() {
+                                            ui.painter().circle_stroke(
+                                                btn_rect.center(),
+                                                8.5,
+                                                Stroke::new(
+                                                    1.2_f32,
+                                                    text_color.gamma_multiply(0.6),
+                                                ),
+                                            );
+                                        }
 
-                            if resp.clicked() {
-                                actions.selected_theme_id = Some(candidate.id.clone());
-                                *panels.theme_picker_open = false;
-                            }
-                            ui.add_space(4.0);
-                        }
+                                        if resp.clicked() {
+                                            actions.selected_theme_id = Some(candidate.id.clone());
+                                            *panels.theme_picker_open = false;
+                                        }
+                                    }
 
-                        if paint_add_button(ui, text_color)
-                            .on_hover_text("Buat tema warna kustom")
-                            .clicked()
-                        {
-                            actions.open_theme_creator = true;
-                            *panels.theme_picker_open = false;
-                        }
-                    });
-                });
+                                    if paint_add_button(ui, text_color)
+                                        .on_hover_text("Buat tema warna kustom")
+                                        .clicked()
+                                    {
+                                        actions.open_theme_creator = true;
+                                        *panels.theme_picker_open = false;
+                                    }
+                                })
+                            });
+                    },
+                );
             }
 
             // 2b. Inline Tag Strip
@@ -644,18 +626,22 @@ pub fn render_note_window(
             }
 
             // 3. Note Body Editor (WYSIWYG Rich Text + Images) & Privacy Blur
+            let toolbar_height = if toolbar_wraps(full_rect.width(), panels.show_word_count) {
+                60.0
+            } else {
+                TOOLBAR_HEIGHT
+            };
             let toolbar_rect = Rect::from_min_max(
                 Pos2::new(
-                    full_rect.left() + 1.0,
-                    (full_rect.bottom() - TOOLBAR_HEIGHT).max(content_top),
+                    full_rect.left(),
+                    (full_rect.bottom() - toolbar_height).max(content_top),
                 ),
-                Pos2::new(full_rect.right() - 1.0, full_rect.bottom() - 1.0),
+                full_rect.max,
             );
             let body_rect = Rect::from_min_max(
-                Pos2::new(full_rect.left(), content_top),
-                Pos2::new(full_rect.right(), toolbar_rect.top()),
-            )
-            .shrink(10.0);
+                Pos2::new(full_rect.left() + 12.0, content_top),
+                Pos2::new(full_rect.right() - 4.0, toolbar_rect.top()),
+            );
 
             let pointer_inside = ctx.input(|i| {
                 i.pointer
@@ -729,32 +715,27 @@ pub fn render_note_window(
                 render_privacy_blur_overlay(ui, body_rect, bg_color, text_color);
             } else {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-                    let visuals = ui.visuals_mut();
-                    visuals.extreme_bg_color = Color32::TRANSPARENT;
-                    visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
-                    visuals.widgets.hovered.bg_fill = Color32::TRANSPARENT;
-                    visuals.widgets.active.bg_fill = Color32::TRANSPARENT;
-
-                    let has_checklist_section = *panels.checklist_open || !note.checklist.is_empty();
+                    ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let has_checklist_section = *panels.checklist_open;
                     let has_images = !note.images.is_empty();
                     egui::ScrollArea::vertical()
+                        .id_salt(("body_scroll", &note.id))
+                        .min_scrolled_height(0.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.set_width((ui.available_width() - 8.0).max(1.0));
+                            ui.add_space(12.0);
                             let min_rows_height = if has_checklist_section || has_images {
-                                56.0
+                                28.0
                             } else {
-                                ui.available_height().max(70.0)
+                                (ui.available_height() - 12.0).max(20.0)
                             };
 
-                            let style_runs_snapshot = note.style_runs.clone();
+                            let style_runs = &note.style_runs;
                             let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
                                 let job = build_rich_layout_job(
-                                    text,
-                                    &style_runs_snapshot,
-                                    wrap_width,
-                                    text_color,
-                                    font_size,
-                                    font_caps,
+                                    text, style_runs, wrap_width, text_color, font_size, font_caps,
                                 );
                                 ui.fonts(|f| f.layout_job(job))
                             };
@@ -763,6 +744,10 @@ pub fn render_note_window(
                                 let mut ro_content = note.content.as_str();
                                 egui::TextEdit::multiline(&mut ro_content)
                                     .id(editor_id)
+                                    .font(FontId::proportional(font_size))
+                                    .margin(0)
+                                    .desired_rows(1)
+                                    .horizontal_align(Align::LEFT)
                                     .frame(false)
                                     .desired_width(f32::INFINITY)
                                     .min_size(Vec2::new(ui.available_width(), min_rows_height))
@@ -770,13 +755,18 @@ pub fn render_note_window(
                                     .hint_text(
                                         RichText::new("Catatan terkunci (Read-Only)")
                                             .size(font_size)
-                                            .color(text_color.gamma_multiply(0.45)),
+                                            .color(text_color.gamma_multiply(0.72)),
                                     )
                                     .show(ui);
                             } else {
-                                let old_content = note.content.clone();
-                                let output = egui::TextEdit::multiline(&mut note.content)
+                                // Keep the original for style diffing without cloning on every repaint.
+                                let mut content = Cow::Borrowed(note.content.as_str());
+                                let output = egui::TextEdit::multiline(&mut content)
                                     .id(editor_id)
+                                    .font(FontId::proportional(font_size))
+                                    .margin(0)
+                                    .desired_rows(1)
+                                    .horizontal_align(Align::LEFT)
                                     .frame(false)
                                     .desired_width(f32::INFINITY)
                                     .min_size(Vec2::new(ui.available_width(), min_rows_height))
@@ -784,23 +774,25 @@ pub fn render_note_window(
                                     .hint_text(
                                         RichText::new("Tulis catatan di sini...")
                                             .size(font_size)
-                                            .color(text_color.gamma_multiply(0.45)),
+                                            .color(text_color.gamma_multiply(0.72)),
                                     )
                                     .show(ui);
 
                                 if output.response.changed() {
                                     sync_style_runs_for_edit(
                                         &mut note.style_runs,
-                                        &old_content,
                                         &note.content,
+                                        &content,
                                         panels.editor_state.active_style,
                                     );
+                                    note.content = content.into_owned();
                                     actions.changed = true;
                                 }
 
                                 if let Some(cursor_range) = output.cursor_range {
                                     let range = cursor_range.as_sorted_char_range();
-                                    panels.editor_state.last_selection = Some((range.start, range.end));
+                                    panels.editor_state.last_selection =
+                                        Some((range.start, range.end));
                                     if range.start < range.end {
                                         panels.editor_state.last_caret = None;
                                         panels.editor_state.manual_style_override = false;
@@ -865,6 +857,7 @@ pub fn render_note_window(
                             {
                                 actions.changed = true;
                             }
+                            ui.add_space(12.0);
                         });
                 });
 
@@ -877,19 +870,16 @@ pub fn render_note_window(
                     ui.painter().rect_stroke(
                         body_rect,
                         CornerRadius::same(6),
-                        Stroke::new(1.5_f32, text_color.gamma_multiply(0.55)),
+                        Stroke::new(1.5_f32, text_color.gamma_multiply(0.72)),
                         egui::StrokeKind::Inside,
                     );
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-                        ui.centered_and_justified(|ui| {
-                            ui.label(
-                                RichText::new("Lepas gambar untuk menempel...")
-                                    .size(12.5)
-                                    .strong()
-                                    .color(text_color),
-                            );
-                        });
-                    });
+                    ui.painter().with_clip_rect(body_rect).text(
+                        body_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Lepas gambar di sini",
+                        bold_font(12.0),
+                        text_color,
+                    );
                 }
             }
 
@@ -901,8 +891,6 @@ pub fn render_note_window(
                 editor_id,
                 note,
                 &mut panels,
-                bg_color,
-                header_color,
                 text_color,
                 border_color,
                 &mut actions,
@@ -917,19 +905,30 @@ pub fn render_note_window(
     actions
 }
 
-fn apply_history_shortcuts(ctx: &egui::Context, note: &mut Note, history: &mut NoteHistory) -> bool {
+fn apply_history_shortcuts(
+    ctx: &egui::Context,
+    note: &mut Note,
+    history: &mut NoteHistory,
+) -> bool {
     ctx.input_mut(|i| {
         if !i.focused {
             return false;
         }
         let mut changed = false;
         i.events.retain(|event| {
-            let egui::Event::Key { key, modifiers, pressed: true, .. } = event else {
+            let egui::Event::Key {
+                key,
+                modifiers,
+                pressed: true,
+                ..
+            } = event
+            else {
                 return true;
             };
             let command = modifiers.matches_exact(Modifiers::COMMAND);
             let redo = (*key == Key::Y && command)
-                || (*key == Key::Z && modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT));
+                || (*key == Key::Z
+                    && modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT));
             if redo || (*key == Key::Z && command) {
                 changed |= history.step(note, redo);
                 return false;
@@ -1010,7 +1009,7 @@ fn render_tag_strip(
             Pos2::new(tag_rect.left(), tag_rect.bottom()),
             Pos2::new(tag_rect.right(), tag_rect.bottom()),
         ],
-        Stroke::new(1.0_f32, border_color.gamma_multiply(0.5)),
+        Stroke::new(1.0_f32, border_color),
     );
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tag_rect), |ui| {
@@ -1019,14 +1018,14 @@ fn render_tag_strip(
             let mut remove_tag: Option<String> = None;
             egui::ScrollArea::horizontal()
                 .id_salt(("note_tags_scroll", &note.id))
-                .max_width((tag_rect.width() - 115.0).max(40.0))
+                .max_width((tag_rect.width() - 132.0).max(40.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if note.tags.is_empty() {
                             ui.label(
                                 RichText::new("Belum ada tag")
                                     .size(10.5)
-                                    .color(text_color.gamma_multiply(0.55)),
+                                    .color(text_color.gamma_multiply(0.72)),
                             );
                         } else {
                             for tag in &note.tags {
@@ -1045,9 +1044,9 @@ fn render_tag_strip(
                                                 && ui
                                                     .add(
                                                         egui::Label::new(
-                                                            RichText::new("×")
-                                                                .size(10.5)
-                                                                .color(text_color.gamma_multiply(0.65)),
+                                                            RichText::new("×").size(10.5).color(
+                                                                text_color.gamma_multiply(0.65),
+                                                            ),
                                                         )
                                                         .sense(Sense::click()),
                                                     )
@@ -1072,16 +1071,20 @@ fn render_tag_strip(
             if !note.is_locked {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(6.0);
-                    let add_clicked = paint_add_button(ui, text_color).clicked();
-                    let draft_resp = ui.add_sized(
-                        [76.0, 18.0],
+                    let add_clicked = paint_add_button(ui, text_color)
+                        .on_hover_text("Tambah tag")
+                        .clicked();
+                    let draft_resp = ui.add(
                         egui::TextEdit::singleline(tag_draft)
+                            .horizontal_align(Align::LEFT)
+                            .margin(0)
+                            .desired_width(76.0)
                             .frame(false)
                             .text_color(text_color)
                             .hint_text(
                                 RichText::new("+ tag...")
                                     .size(10.5)
-                                    .color(text_color.gamma_multiply(0.5)),
+                                    .color(text_color.gamma_multiply(0.75)),
                             ),
                     );
                     let enter_submitted =
@@ -1099,6 +1102,25 @@ fn render_tag_strip(
             }
         });
     });
+}
+
+fn strip_value(ui: &mut egui::Ui, value: &str, ink: Color32) -> bool {
+    let width = (ui.available_width() - 56.0).max(40.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 20.0),
+        egui::Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_width(width);
+            ui.add(
+                egui::Label::new(RichText::new(value).font(bold_font(11.0)).color(ink))
+                    .halign(Align::LEFT)
+                    .truncate(),
+            )
+            .on_hover_text(value);
+        },
+    );
+    ui.button(RichText::new("Hapus").size(11.0).color(ink))
+        .clicked()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1122,34 +1144,27 @@ fn render_reminder_strip(
             Pos2::new(rem_rect.left(), rem_rect.bottom()),
             Pos2::new(rem_rect.right(), rem_rect.bottom()),
         ],
-        Stroke::new(1.0_f32, border_color.gamma_multiply(0.5)),
+        Stroke::new(1.0_f32, border_color),
     );
 
     ui.scope_builder(
-        egui::UiBuilder::new().max_rect(rem_rect.shrink2(Vec2::new(8.0, 3.0))),
+        egui::UiBuilder::new().max_rect(rem_rect.shrink2(Vec2::new(8.0, 4.0))),
         |ui| {
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 2.0);
+            ui.spacing_mut().interact_size.y = 20.0;
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    if let Some(rfc3339) = &note.reminder_at {
-                        let label = format_reminder_local(rfc3339)
-                            .unwrap_or_else(|| rfc3339.clone());
-                        ui.label(
-                            RichText::new(format!("Pengingat: {label}"))
-                                .size(10.5)
-                                .strong()
-                                .color(text_color),
-                        );
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Hapus")
-                                        .size(10.0)
-                                        .color(Color32::from_rgb(198, 40, 40)),
-                                )
-                                .min_size(Vec2::new(42.0, 18.0)),
-                            )
-                            .clicked()
-                        {
+                    if let Some(error) = reminder_error.as_deref() {
+                        ui.add(
+                            egui::Label::new(RichText::new(error).size(11.0).color(text_color))
+                                .halign(Align::LEFT)
+                                .truncate(),
+                        )
+                        .on_hover_text(error);
+                    } else if let Some(rfc3339) = &note.reminder_at {
+                        let label =
+                            format_reminder_local(rfc3339).unwrap_or_else(|| rfc3339.clone());
+                        if strip_value(ui, &label, text_color) {
                             note.reminder_at = None;
                             *reminder_error = None;
                             actions.changed = true;
@@ -1179,18 +1194,19 @@ fn render_reminder_strip(
                     }
                 });
 
-                ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     let input_w = (ui.available_width() - 44.0).max(60.0);
-                    let resp = ui.add_sized(
-                        [input_w, 18.0],
+                    let resp = ui.add(
                         egui::TextEdit::singleline(reminder_draft)
+                            .horizontal_align(Align::LEFT)
+                            .margin(0)
+                            .desired_width(input_w)
                             .frame(false)
                             .text_color(text_color)
                             .hint_text(
                                 RichText::new("HH:MM / YYYY-MM-DD HH:MM")
                                     .size(10.0)
-                                    .color(text_color.gamma_multiply(0.5)),
+                                    .color(text_color.gamma_multiply(0.75)),
                             ),
                     );
                     if resp.changed() {
@@ -1200,7 +1216,7 @@ fn render_reminder_strip(
                         resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
                     let set_clicked = ui
                         .add(
-                            egui::Button::new(RichText::new("Set").size(10.0).color(text_color))
+                            egui::Button::new(RichText::new("Set").size(11.0).color(text_color))
                                 .min_size(Vec2::new(34.0, 18.0)),
                         )
                         .clicked();
@@ -1219,14 +1235,6 @@ fn render_reminder_strip(
                         }
                     }
                 });
-
-                if let Some(err) = reminder_error {
-                    ui.label(
-                        RichText::new(err.as_str())
-                            .size(9.5)
-                            .color(Color32::from_rgb(198, 40, 40)),
-                    );
-                }
             });
         },
     );
@@ -1252,44 +1260,34 @@ fn render_app_pin_strip(
             Pos2::new(app_rect.left(), app_rect.bottom()),
             Pos2::new(app_rect.right(), app_rect.bottom()),
         ],
-        Stroke::new(1.0_f32, border_color.gamma_multiply(0.5)),
+        Stroke::new(1.0_f32, border_color),
     );
 
     ui.scope_builder(
-        egui::UiBuilder::new().max_rect(app_rect.shrink2(Vec2::new(8.0, 3.0))),
+        egui::UiBuilder::new().max_rect(app_rect.shrink2(Vec2::new(8.0, 4.0))),
         |ui| {
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 2.0);
+            ui.spacing_mut().interact_size.y = 20.0;
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     if let Some(proc_name) = &note.pinned_process {
-                        ui.label(
-                            RichText::new(format!("Aplikasi: {proc_name}"))
-                                .size(10.5)
-                                .strong()
-                                .color(text_color),
-                        );
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Hapus")
-                                        .size(10.0)
-                                        .color(Color32::from_rgb(198, 40, 40)),
-                                )
-                                .min_size(Vec2::new(42.0, 18.0)),
-                            )
-                            .clicked()
-                        {
+                        if strip_value(ui, proc_name, text_color) {
                             note.set_pinned_process(None);
                             actions.changed = true;
                         }
                     } else {
-                        for preset in ["code.exe", "chrome.exe", "msedge.exe", "notepad.exe"] {
-                            let short = preset.trim_end_matches(".exe");
+                        for (short, preset) in [
+                            ("Code", "code.exe"),
+                            ("Chrome", "chrome.exe"),
+                            ("Edge", "msedge.exe"),
+                            ("Notepad", "notepad.exe"),
+                        ] {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(short).size(9.8).color(text_color),
+                                        RichText::new(short).size(10.0).color(text_color),
                                     )
-                                    .min_size(Vec2::new(38.0, 18.0)),
+                                    .min_size(Vec2::new(32.0, 20.0)),
                                 )
                                 .clicked()
                             {
@@ -1301,25 +1299,26 @@ fn render_app_pin_strip(
                     }
                 });
 
-                ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     let input_w = (ui.available_width() - 44.0).max(60.0);
-                    let resp = ui.add_sized(
-                        [input_w, 18.0],
+                    let resp = ui.add(
                         egui::TextEdit::singleline(app_pin_draft)
+                            .horizontal_align(Align::LEFT)
+                            .margin(0)
+                            .desired_width(input_w)
                             .frame(false)
                             .text_color(text_color)
                             .hint_text(
-                                RichText::new("Nama proses (mis. code.exe)")
+                                RichText::new("Nama proses, mis. code.exe")
                                     .size(10.0)
-                                    .color(text_color.gamma_multiply(0.5)),
+                                    .color(text_color.gamma_multiply(0.75)),
                             ),
                     );
                     let enter_submitted =
                         resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
                     let set_clicked = ui
                         .add(
-                            egui::Button::new(RichText::new("Set").size(10.0).color(text_color))
+                            egui::Button::new(RichText::new("Set").size(11.0).color(text_color))
                                 .min_size(Vec2::new(34.0, 18.0)),
                         )
                         .clicked();
@@ -1354,23 +1353,18 @@ fn render_privacy_blur_overlay(
         }
         let w = ((body_rect.width() - 28.0) * frac).max(24.0);
         let bar = Rect::from_min_size(Pos2::new(body_rect.left() + 14.0, y), Vec2::new(w, 8.0));
-        ui.painter().rect_filled(
-            bar,
-            CornerRadius::same(4),
-            text_color.gamma_multiply(0.11),
-        );
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(4), text_color.gamma_multiply(0.11));
         y += 18.0;
     }
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-        ui.centered_and_justified(|ui| {
-            ui.label(
-                RichText::new("Mode Privasi — arahkan kursor untuk melihat")
-                    .size(11.5)
-                    .color(text_color.gamma_multiply(0.65)),
-            );
-        });
-    });
+    ui.painter().with_clip_rect(body_rect).text(
+        body_rect.center(),
+        Align2::CENTER_CENTER,
+        "Mode privasi",
+        bold_font(12.0),
+        text_color,
+    );
 }
 
 fn render_note_images(
@@ -1400,7 +1394,7 @@ fn render_note_images(
                 ui.painter().rect_stroke(
                     img_rect,
                     CornerRadius::same(4),
-                    Stroke::new(1.0_f32, border_color.gamma_multiply(0.5)),
+                    Stroke::new(1.0_f32, border_color),
                     egui::StrokeKind::Inside,
                 );
 
@@ -1428,10 +1422,20 @@ fn render_note_images(
                     );
                     let c = btn_rect.center();
                     let s = Stroke::new(1.3_f32, Color32::WHITE);
-                    ui.painter()
-                        .line_segment([Pos2::new(c.x - 3.0, c.y - 3.0), Pos2::new(c.x + 3.0, c.y + 3.0)], s);
-                    ui.painter()
-                        .line_segment([Pos2::new(c.x - 3.0, c.y + 3.0), Pos2::new(c.x + 3.0, c.y - 3.0)], s);
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(c.x - 3.0, c.y - 3.0),
+                            Pos2::new(c.x + 3.0, c.y + 3.0),
+                        ],
+                        s,
+                    );
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(c.x - 3.0, c.y + 3.0),
+                            Pos2::new(c.x + 3.0, c.y - 3.0),
+                        ],
+                        s,
+                    );
                     if resp.clicked() {
                         actions.remove_image = Some(rel_path.clone());
                     }
@@ -1441,11 +1445,15 @@ fn render_note_images(
             ui.label(
                 RichText::new(format!("[Gambar tidak ditemukan: {rel_path}]"))
                     .size(10.5)
-                    .color(text_color.gamma_multiply(0.55)),
+                    .color(text_color.gamma_multiply(0.72)),
             );
         }
         ui.add_space(4.0);
     }
+}
+
+fn toolbar_wraps(width: f32, count: bool) -> bool {
+    width < 16.0 + 11.0 * 20.0 + 16.0 + if count { 44.0 } else { 0.0 }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1456,323 +1464,283 @@ fn render_bottom_toolbar(
     editor_id: egui::Id,
     note: &mut Note,
     panels: &mut NoteUiPanels<'_>,
-    bg_color: Color32,
-    header_color: Color32,
     text_color: Color32,
     border_color: Color32,
     actions: &mut NoteWindowActions,
 ) {
     ui.painter()
-        .rect_filled(toolbar_rect, 0.0, darken(bg_color, 0.04));
-    ui.painter().line_segment(
-        [
-            Pos2::new(toolbar_rect.left(), toolbar_rect.top()),
-            Pos2::new(toolbar_rect.right(), toolbar_rect.top()),
-        ],
-        Stroke::new(1.0_f32, border_color.gamma_multiply(0.45)),
+        .rect_filled(toolbar_rect, 0, text_color.gamma_multiply(0.035));
+    ui.painter().hline(
+        toolbar_rect.x_range(),
+        toolbar_rect.top(),
+        Stroke::new(1.0_f32, border_color),
     );
+    let wrap = toolbar_wraps(toolbar_rect.width(), panels.show_word_count);
+    let inner = toolbar_rect.shrink2(Vec2::new(8.0, 4.0));
+    let count_space = if !panels.show_word_count {
+        0.0
+    } else if inner.width() >= 332.0 {
+        76.0
+    } else {
+        44.0
+    };
+    let button_width = if wrap {
+        ((inner.width() - count_space) / 5.0).min((inner.width() - 8.0) / 6.0)
+    } else {
+        (inner.width() - 16.0 - count_space) / 11.0
+    }
+    .clamp(20.0, 28.0);
+    let mut first = inner;
+    if wrap {
+        first.max.y = inner.center().y;
+    }
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(first)
+            .layout(egui::Layout::left_to_right(Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 0.0;
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(toolbar_rect), |ui| {
-        ui.horizontal_centered(|ui| {
-            ui.add_space(6.0);
-            let buttons = [
-                (StyleKind::Bold, "B", "Bold (Ctrl+B)"),
-                (StyleKind::Italic, "I", "Italic (Ctrl+I)"),
-                (StyleKind::Underline, "U", "Underline (Ctrl+U)"),
-                (
-                    StyleKind::Strikethrough,
-                    "S",
-                    "Strikethrough (Ctrl+Shift+X)",
-                ),
-            ];
+    for (kind, label, tip) in [
+        (StyleKind::Bold, "B", "Tebal (Ctrl+B)"),
+        (StyleKind::Italic, "I", "Miring (Ctrl+I)"),
+        (StyleKind::Underline, "U", "Garis bawah (Ctrl+U)"),
+        (StyleKind::Strikethrough, "S", "Coret (Ctrl+Shift+X)"),
+    ] {
+        let active = panels.editor_state.active_style.get(kind);
+        let tip = if note.is_locked {
+            "Catatan terkunci"
+        } else {
+            tip
+        };
+        let (rect, resp) = icon_slot(
+            &mut row,
+            button_width,
+            text_color,
+            active && !note.is_locked,
+            tip,
+        );
+        let color = if note.is_locked {
+            text_color.gamma_multiply(0.42)
+        } else {
+            text_color
+        };
+        let mut job = egui::text::LayoutJob::default();
+        let mut format = TextFormat {
+            font_id: FontId::proportional(13.0),
+            color,
+            ..Default::default()
+        };
+        match kind {
+            StyleKind::Bold => format.font_id = bold_font(13.0),
+            StyleKind::Italic => format.italics = true,
+            StyleKind::Underline => format.underline = Stroke::new(1.0_f32, color),
+            StyleKind::Strikethrough => format.strikethrough = Stroke::new(1.0_f32, color),
+        }
+        job.append(label, 0.0, format);
+        let galley = row.fonts(|f| f.layout_job(job));
+        row.painter()
+            .galley(rect.center() - galley.size() * 0.5, galley, color);
+        if !note.is_locked && resp.clicked() {
+            apply_format_toggle(ctx, editor_id, note, panels.editor_state, kind, actions);
+        }
+    }
+    paint_toolbar_divider(&mut row, border_color);
+    for (label, direction, hint) in [("A−", -1.0, "Perkecil"), ("A+", 1.0, "Perbesar")] {
+        let tooltip = format!(
+            "{hint} teks ({} px, Ctrl+Scroll)",
+            clamp_font_size(note.font_size) as u8
+        );
+        if paint_text_button(&mut row, label, &tooltip, false, button_width, text_color).clicked() {
+            let next = step_font_size(note.font_size, direction);
+            actions.changed |= next != note.font_size;
+            note.font_size = next;
+        }
+    }
+    if wrap {
+        let mut second = inner;
+        second.min.y = inner.center().y;
+        row = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(second)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        row.spacing_mut().item_spacing.x = 0.0;
+    } else {
+        paint_toolbar_divider(&mut row, border_color);
+    }
+    let ui = &mut row;
+    if paint_checklist_button(ui, *panels.checklist_open, button_width, text_color).clicked() {
+        *panels.checklist_open = !*panels.checklist_open;
+    }
 
-            for (kind, label, tooltip) in buttons {
-                let is_active = panels.editor_state.active_style.get(kind);
-                let resp = paint_format_button(
-                    ui,
-                    kind,
-                    label,
-                    if note.is_locked {
-                        "Terkunci (Read-Only)"
-                    } else {
-                        tooltip
-                    },
-                    is_active,
-                    note.is_locked,
-                    header_color,
-                    text_color,
-                );
-                if !note.is_locked && resp.clicked() {
-                    apply_format_toggle(
-                        ctx,
-                        editor_id,
-                        note,
-                        panels.editor_state,
-                        kind,
-                        actions,
-                    );
-                }
-                ui.add_space(1.0);
-            }
+    let tag_tooltip = if note.tags.is_empty() {
+        String::from("Tag catatan")
+    } else {
+        let joined: Vec<String> = note.tags.iter().map(|t| format!("#{t}")).collect();
+        format!("Tag: {}", joined.join(", "))
+    };
+    if paint_text_button(
+        ui,
+        "#",
+        &tag_tooltip,
+        *panels.tag_editor_open || !note.tags.is_empty(),
+        button_width,
+        text_color,
+    )
+    .clicked()
+    {
+        let next = !*panels.tag_editor_open;
+        *panels.tag_editor_open = next;
+        if next {
+            *panels.theme_picker_open = false;
+            *panels.reminder_editor_open = false;
+            *panels.app_pin_editor_open = false;
+        }
+    }
 
-            paint_toolbar_divider(ui, border_color);
+    let rem_tooltip = note
+        .reminder_at
+        .as_deref()
+        .and_then(format_reminder_local)
+        .map(|s| format!("Pengingat: {s}"))
+        .unwrap_or_else(|| String::from("Atur pengingat (alarm)"));
+    if paint_bell_button(
+        ui,
+        *panels.reminder_editor_open || note.reminder_at.is_some(),
+        &rem_tooltip,
+        button_width,
+        text_color,
+    )
+    .clicked()
+    {
+        let next = !*panels.reminder_editor_open;
+        *panels.reminder_editor_open = next;
+        if next {
+            *panels.theme_picker_open = false;
+            *panels.tag_editor_open = false;
+            *panels.app_pin_editor_open = false;
+            *panels.reminder_error = None;
+        }
+    }
 
-            let current_px = clamp_font_size(note.font_size) as u8;
-            if paint_tiny_text_button(
-                ui,
-                "A-",
-                &format!("Perkecil teks ({current_px} px, Ctrl+Scroll)"),
-                false,
-                header_color,
-                text_color,
-            )
-            .clicked()
+    let blur_tooltip = if note.is_privacy_blur {
+        "Privacy Blur aktif (hover untuk lihat) — klik untuk matikan"
+    } else {
+        "Privacy Blur (kaburkan isi saat kursor keluar)"
+    };
+    if paint_eye_button(
+        ui,
+        note.is_privacy_blur,
+        blur_tooltip,
+        button_width,
+        text_color,
+    )
+    .clicked()
+    {
+        actions.toggle_privacy_blur = true;
+    }
+
+    let app_tooltip = note
+        .pinned_process
+        .as_deref()
+        .map(|p| format!("Disematkan ke aplikasi: {p}"))
+        .unwrap_or_else(|| String::from("Sematkan catatan ke aplikasi tertentu"));
+    if paint_text_button(
+        ui,
+        "@",
+        &app_tooltip,
+        *panels.app_pin_editor_open || note.pinned_process.is_some(),
+        button_width,
+        text_color,
+    )
+    .clicked()
+    {
+        let next = !*panels.app_pin_editor_open;
+        *panels.app_pin_editor_open = next;
+        if next {
+            *panels.theme_picker_open = false;
+            *panels.tag_editor_open = false;
+            *panels.reminder_editor_open = false;
+        }
+    }
+
+    if panels.show_word_count {
+        let (words, chars) = count_words_and_chars(&note.content, &note.checklist);
+        let count = if ui.available_width() >= 76.0 {
+            format!("{words}k · {chars}kr")
+        } else {
+            format!("{words} kata")
+        };
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(count)
+                            .size(11.0)
+                            .color(text_color.gamma_multiply(0.76)),
+                    )
+                    .truncate()
+                    .sense(Sense::click()),
+                )
+                .on_hover_text(format!(
+                    "{words} kata · {chars} karakter\nKlik untuk sembunyikan"
+                ))
+                .clicked()
             {
-                let next = step_font_size(note.font_size, -1.0);
-                if (next - note.font_size).abs() > f32::EPSILON {
-                    note.font_size = next;
-                    actions.changed = true;
-                }
-            }
-            if paint_tiny_text_button(
-                ui,
-                "A+",
-                &format!("Perbesar teks ({current_px} px, Ctrl+Scroll)"),
-                false,
-                header_color,
-                text_color,
-            )
-            .clicked()
-            {
-                let next = step_font_size(note.font_size, 1.0);
-                if (next - note.font_size).abs() > f32::EPSILON {
-                    note.font_size = next;
-                    actions.changed = true;
-                }
-            }
-
-            paint_toolbar_divider(ui, border_color);
-
-            if paint_checklist_button(
-                ui,
-                *panels.checklist_open || !note.checklist.is_empty(),
-                header_color,
-                text_color,
-            )
-            .clicked()
-            {
-                *panels.checklist_open = !*panels.checklist_open;
-            }
-
-            let tag_tooltip = if note.tags.is_empty() {
-                String::from("Tag catatan")
-            } else {
-                let joined: Vec<String> = note.tags.iter().map(|t| format!("#{t}")).collect();
-                format!("Tag: {}", joined.join(", "))
-            };
-            if paint_tiny_text_button(
-                ui,
-                "#",
-                &tag_tooltip,
-                *panels.tag_editor_open || !note.tags.is_empty(),
-                header_color,
-                text_color,
-            )
-            .clicked()
-            {
-                let next = !*panels.tag_editor_open;
-                *panels.tag_editor_open = next;
-                if next {
-                    *panels.theme_picker_open = false;
-                    *panels.reminder_editor_open = false;
-                    *panels.app_pin_editor_open = false;
-                }
-            }
-
-            let rem_tooltip = note
-                .reminder_at
-                .as_deref()
-                .and_then(format_reminder_local)
-                .map(|s| format!("Pengingat: {s}"))
-                .unwrap_or_else(|| String::from("Atur pengingat (alarm)"));
-            if paint_bell_button(
-                ui,
-                *panels.reminder_editor_open || note.reminder_at.is_some(),
-                &rem_tooltip,
-                header_color,
-                text_color,
-            )
-            .clicked()
-            {
-                let next = !*panels.reminder_editor_open;
-                *panels.reminder_editor_open = next;
-                if next {
-                    *panels.theme_picker_open = false;
-                    *panels.tag_editor_open = false;
-                    *panels.app_pin_editor_open = false;
-                    *panels.reminder_error = None;
-                }
-            }
-
-            let blur_tooltip = if note.is_privacy_blur {
-                "Privacy Blur aktif (hover untuk lihat) — klik untuk matikan"
-            } else {
-                "Privacy Blur (kaburkan isi saat kursor keluar)"
-            };
-            if paint_eye_button(
-                ui,
-                note.is_privacy_blur,
-                blur_tooltip,
-                header_color,
-                text_color,
-            )
-            .clicked()
-            {
-                actions.toggle_privacy_blur = true;
-            }
-
-            let app_tooltip = note
-                .pinned_process
-                .as_deref()
-                .map(|p| format!("Disematkan ke aplikasi: {p}"))
-                .unwrap_or_else(|| String::from("Sematkan catatan ke aplikasi tertentu"));
-            if paint_tiny_text_button(
-                ui,
-                "@",
-                &app_tooltip,
-                *panels.app_pin_editor_open || note.pinned_process.is_some(),
-                header_color,
-                text_color,
-            )
-            .clicked()
-            {
-                let next = !*panels.app_pin_editor_open;
-                *panels.app_pin_editor_open = next;
-                if next {
-                    *panels.theme_picker_open = false;
-                    *panels.tag_editor_open = false;
-                    *panels.reminder_editor_open = false;
-                }
-            }
-
-            if panels.show_word_count {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(6.0);
-                    let (words, chars) = count_words_and_chars(&note.content, &note.checklist);
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(format!("{words}k · {chars}kr"))
-                                    .size(9.8)
-                                    .color(text_color.gamma_multiply(0.58)),
-                            )
-                            .sense(Sense::click()),
-                        )
-                        .on_hover_text("Jumlah kata & karakter (klik untuk sembunyikan)")
-                        .clicked()
-                    {
-                        actions.toggle_word_count = true;
-                    }
-                });
+                actions.toggle_word_count = true;
             }
         });
-    });
+    }
 }
 
 fn paint_toolbar_divider(ui: &mut egui::Ui, border_color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(5.0, 14.0), Sense::hover());
-    ui.painter().line_segment(
-        [
-            Pos2::new(rect.center().x, rect.top()),
-            Pos2::new(rect.center().x, rect.bottom()),
-        ],
-        Stroke::new(1.0_f32, border_color.gamma_multiply(0.45)),
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 16.0), Sense::hover());
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range(),
+        Stroke::new(1.0_f32, border_color),
     );
 }
 
-fn paint_tiny_text_button(
+fn icon_slot(
     ui: &mut egui::Ui,
-    label: &str,
+    width: f32,
+    ink: Color32,
+    active: bool,
     tooltip: &str,
-    is_active: bool,
-    header_color: Color32,
-    text_color: Color32,
-) -> egui::Response {
-    let width = if label.len() > 1 { 21.0 } else { 18.0 };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
+) -> (Rect, egui::Response) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
     let resp = resp.on_hover_text(tooltip);
-
-    if is_active {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(4),
-            darken(header_color, 0.14).gamma_multiply(0.7),
-        );
-    } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), text_color.gamma_multiply(0.12));
-    }
-
-    let fg = if is_active {
-        text_color
-    } else {
-        text_color.gamma_multiply(0.72)
+    let alpha = match (active, resp.hovered() || resp.has_focus()) {
+        (true, true) => 0.22,
+        (true, false) => 0.15,
+        (false, true) => 0.09,
+        _ => 0.0,
     };
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.centered_and_justified(|ui| {
-            ui.add(egui::Label::new(RichText::new(label).size(10.8).color(fg)).selectable(false));
-        });
-    });
-
-    resp
+    if alpha > 0.0 {
+        ui.painter()
+            .rect_filled(rect.shrink(1.0), 6, ink.gamma_multiply(alpha));
+    }
+    (rect, resp)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_format_button(
+fn paint_text_button(
     ui: &mut egui::Ui,
-    kind: StyleKind,
     label: &str,
     tooltip: &str,
-    is_active: bool,
-    disabled: bool,
-    header_color: Color32,
-    text_color: Color32,
+    active: bool,
+    width: f32,
+    ink: Color32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::click());
-    let resp = resp.on_hover_text(tooltip);
-
-    if is_active && !disabled {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(4),
-            darken(header_color, 0.14).gamma_multiply(0.7),
-        );
-    } else if resp.hovered() && !disabled {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), text_color.gamma_multiply(0.12));
-    }
-
-    let fg = if disabled {
-        text_color.gamma_multiply(0.32)
-    } else if is_active {
-        text_color
-    } else {
-        text_color.gamma_multiply(0.72)
-    };
-    let mut rt = RichText::new(label).size(12.0).color(fg);
-    match kind {
-        StyleKind::Bold => rt = rt.strong(),
-        StyleKind::Italic => rt = rt.italics(),
-        StyleKind::Underline => rt = rt.underline(),
-        StyleKind::Strikethrough => rt = rt.strikethrough(),
-    }
-
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.centered_and_justified(|ui| {
-            ui.add(egui::Label::new(rt).selectable(false));
-        });
-    });
-
+    let (rect, resp) = icon_slot(ui, width, ink, active, tooltip);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(12.0),
+        ink,
+    );
     resp
 }
 
@@ -1785,123 +1753,151 @@ fn render_checklist_section(
     border_color: Color32,
 ) -> bool {
     let mut changed = false;
-
-    ui.add_space(6.0);
-    let divider_y = ui.cursor().top();
-    let available_w = ui.available_width();
-    ui.painter().line_segment(
-        [
-            Pos2::new(ui.cursor().left(), divider_y),
-            Pos2::new(ui.cursor().left() + available_w, divider_y),
-        ],
-        Stroke::new(1.0_f32, border_color.gamma_multiply(0.45)),
+    ui.add_space(8.0);
+    ui.painter().hline(
+        ui.available_rect_before_wrap().x_range(),
+        ui.cursor().top(),
+        Stroke::new(1.0_f32, border_color),
     );
-    ui.add_space(6.0);
-
-    note.checklist.sort_by_key(|item| item.sort_order);
-
-    let done_count = note.checklist.iter().filter(|i| i.is_checked).count();
+    ui.add_space(8.0);
+    let done = note.checklist.iter().filter(|item| item.is_checked).count();
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(
             RichText::new("Checklist")
-                .size(11.5)
-                .strong()
-                .color(text_color.gamma_multiply(0.75)),
+                .font(bold_font(12.0))
+                .color(text_color),
         );
         if !note.checklist.is_empty() {
-            ui.label(
-                RichText::new(format!("{done_count}/{}", note.checklist.len()))
-                    .size(11.0)
-                    .color(text_color.gamma_multiply(0.6)),
-            );
+            egui::Frame::new()
+                .corner_radius(8)
+                .fill(text_color.gamma_multiply(0.09))
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("{done}/{}", note.checklist.len()))
+                            .font(bold_font(11.0))
+                            .color(text_color),
+                    );
+                });
         }
     });
-    ui.add_space(3.0);
+    ui.add_space(4.0);
 
-    let mut remove_item_id: Option<String> = None;
-    let is_locked = note.is_locked;
+    if !note.checklist.is_sorted_by_key(|item| item.sort_order) {
+        note.checklist.sort_by_key(|item| item.sort_order);
+    }
+    let mut remove_item_id = None;
     for item in &mut note.checklist {
-        ui.horizontal(|ui| {
-            let check_resp = paint_checkbox(ui, item.is_checked, text_color);
-            if !is_locked && check_resp.clicked() {
-                item.is_checked = !item.is_checked;
-                changed = true;
-            }
+        let (row, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), TASK_HEIGHT), Sense::hover());
+        let mut line = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("task", &item.id))
+                .max_rect(row)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        line.spacing_mut().item_spacing.x = 6.0;
+        if paint_checkbox(&mut line, item.is_checked, text_color, note.is_locked).clicked()
+            && !note.is_locked
+        {
+            item.is_checked = !item.is_checked;
+            changed = true;
+        }
 
-            let label_width = (ui.available_width() - 22.0).max(40.0);
-            if is_locked || item.is_checked {
-                let mut rt = RichText::new(&item.label).color(if item.is_checked {
-                    text_color.gamma_multiply(0.5)
-                } else {
-                    text_color
-                });
-                if item.is_checked {
-                    rt = rt.strikethrough();
+        // The 16 px box is inset 2 px in its hit area. With 6 px spacing and
+        // zero editor margins the first glyph always starts 8 px past the box.
+        let mut label_rect = line.available_rect_before_wrap();
+        if !note.is_locked {
+            label_rect.max.x -= 24.0;
+            line.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if paint_tiny_remove_button(ui, text_color).clicked() {
+                    remove_item_id = Some(item.id.clone());
                 }
-                let lbl_resp = ui.add_sized(
-                    [label_width, 18.0],
-                    egui::Label::new(rt).sense(if is_locked { Sense::hover() } else { Sense::click() }),
-                );
-                if !is_locked && lbl_resp.clicked() {
-                    item.is_checked = false;
-                    changed = true;
-                }
-            } else {
-                let edit_resp = ui.add_sized(
-                    [label_width, 18.0],
-                    egui::TextEdit::singleline(&mut item.label)
-                        .frame(false)
-                        .text_color(text_color),
-                );
-                if edit_resp.changed() {
-                    changed = true;
-                }
+            });
+        }
+        let mut label = line.new_child(
+            egui::UiBuilder::new()
+                .max_rect(label_rect)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        let font = FontId::proportional(14.0);
+        if note.is_locked || item.is_checked {
+            let mut text = RichText::new(&item.label).font(font).color(text_color);
+            if item.is_checked {
+                text = text.strikethrough().color(text_color.gamma_multiply(0.75));
             }
-
-            if !is_locked && paint_tiny_remove_button(ui, text_color).clicked() {
-                remove_item_id = Some(item.id.clone());
-            }
-        });
-    }
-
-    if !is_locked
-        && let Some(id) = remove_item_id
-        && note.remove_checklist_item(&id)
-    {
-        changed = true;
-    }
-
-    if !is_locked {
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            let draft_width = (ui.available_width() - 24.0).max(50.0);
-            let draft_resp = ui.add_sized(
-                [draft_width, 20.0],
-                egui::TextEdit::singleline(checklist_draft)
-                    .frame(false)
-                    .text_color(text_color)
-                    .hint_text(
-                        RichText::new("Tambah tugas... (Enter)")
-                            .color(text_color.gamma_multiply(0.45)),
-                    ),
+            let response = label.add(
+                egui::Label::new(text)
+                    .halign(Align::LEFT)
+                    .truncate()
+                    .selectable(false)
+                    .sense(if note.is_locked {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    }),
             );
-
-            let enter_submitted =
-                draft_resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
-            let add_clicked = paint_add_button(ui, text_color).clicked();
-
-            if (enter_submitted || add_clicked) && !checklist_draft.trim().is_empty() {
-                let label = checklist_draft.trim().to_owned();
-                note.add_checklist_item(label);
-                checklist_draft.clear();
-                if enter_submitted {
-                    draft_resp.request_focus();
-                }
+            if !note.is_locked && response.clicked() {
+                item.is_checked = false;
                 changed = true;
             }
-        });
+        } else {
+            changed |= label
+                .add(
+                    egui::TextEdit::singleline(&mut item.label)
+                        .id(line.id().with("edit"))
+                        .margin(0)
+                        .frame(false)
+                        .horizontal_align(Align::LEFT)
+                        .desired_width(f32::INFINITY)
+                        .font(font)
+                        .text_color(text_color),
+                )
+                .changed();
+        }
     }
 
+    if let Some(id) = remove_item_id {
+        changed |= note.remove_checklist_item(&id);
+    }
+    if !note.is_locked {
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .fill(text_color.gamma_multiply(0.055))
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let draft_resp = ui.add(
+                        egui::TextEdit::singleline(checklist_draft)
+                            .id_salt(("task_draft", &note.id))
+                            .margin(0)
+                            .frame(false)
+                            .horizontal_align(Align::LEFT)
+                            .desired_width(ui.available_width() - 24.0)
+                            .font(FontId::proportional(13.0))
+                            .text_color(text_color)
+                            .hint_text(
+                                RichText::new("Tambah tugas... (Enter)")
+                                    .size(12.0)
+                                    .color(text_color.gamma_multiply(0.75)),
+                            ),
+                    );
+                    let enter = draft_resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
+                    let add = paint_add_button(ui, text_color)
+                        .on_hover_text("Tambah tugas")
+                        .clicked();
+                    if (enter || add) && !checklist_draft.trim().is_empty() {
+                        note.add_checklist_item(checklist_draft.trim());
+                        checklist_draft.clear();
+                        draft_resp.request_focus();
+                        draft_resp.scroll_to_me(Some(Align::BOTTOM));
+                        changed = true;
+                    }
+                });
+            });
+    }
     changed
 }
 
@@ -1935,54 +1931,55 @@ fn paint_copy_button(
     header_color: Color32,
     text_color: Color32,
 ) -> egui::Response {
+    let (rect, resp) = icon_slot(
+        ui,
+        HEADER_BUTTON,
+        text_color,
+        copied_recently,
+        if copied_recently {
+            "Tersalin"
+        } else {
+            "Salin isi catatan"
+        },
+    );
+    let c = rect.center();
     if copied_recently {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(52.0, 20.0), Sense::click());
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(46, 125, 50, 42),
+        let stroke = Stroke::new(1.6_f32, text_color);
+        ui.painter().line_segment(
+            [c + egui::vec2(-5.0, 0.0), c + egui::vec2(-1.0, 4.0)],
+            stroke,
         );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            ui.centered_and_justified(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("Tersalin!")
-                            .size(10.0)
-                            .strong()
-                            .color(Color32::from_rgb(27, 94, 32)),
-                    )
-                    .selectable(false),
-                );
-            });
-        });
+        ui.painter().line_segment(
+            [c + egui::vec2(-1.0, 4.0), c + egui::vec2(5.0, -4.0)],
+            stroke,
+        );
         return resp;
     }
-
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    let resp = resp.on_hover_text("Salin isi catatan ke clipboard");
-
-    if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), darken(header_color, 0.14));
-    }
-
-    let c = rect.center();
     let stroke = Stroke::new(1.25_f32, text_color.gamma_multiply(0.75));
     // Back sheet
     ui.painter().rect_stroke(
-        Rect::from_min_max(Pos2::new(c.x - 1.5, c.y - 5.0), Pos2::new(c.x + 4.5, c.y + 2.5)),
+        Rect::from_min_max(
+            Pos2::new(c.x - 1.5, c.y - 5.0),
+            Pos2::new(c.x + 4.5, c.y + 2.5),
+        ),
         CornerRadius::same(1),
         stroke,
         egui::StrokeKind::Inside,
     );
     // Front sheet
     ui.painter().rect_filled(
-        Rect::from_min_max(Pos2::new(c.x - 4.5, c.y - 2.0), Pos2::new(c.x + 1.5, c.y + 5.0)),
+        Rect::from_min_max(
+            Pos2::new(c.x - 4.5, c.y - 2.0),
+            Pos2::new(c.x + 1.5, c.y + 5.0),
+        ),
         CornerRadius::same(1),
         header_color,
     );
     ui.painter().rect_stroke(
-        Rect::from_min_max(Pos2::new(c.x - 4.5, c.y - 2.0), Pos2::new(c.x + 1.5, c.y + 5.0)),
+        Rect::from_min_max(
+            Pos2::new(c.x - 4.5, c.y - 2.0),
+            Pos2::new(c.x + 1.5, c.y + 5.0),
+        ),
         CornerRadius::same(1),
         stroke,
         egui::StrokeKind::Inside,
@@ -1991,27 +1988,18 @@ fn paint_copy_button(
     resp
 }
 
-fn paint_lock_button(
-    ui: &mut egui::Ui,
-    is_locked: bool,
-    header_color: Color32,
-    text_color: Color32,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    let resp = resp.on_hover_text(if is_locked {
-        "Terkunci (Read-Only) — klik untuk buka"
-    } else {
-        "Kunci catatan (Read-Only)"
-    });
-
-    if is_locked {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), darken(header_color, 0.22));
-    } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), text_color.gamma_multiply(0.12));
-    }
-
+fn paint_lock_button(ui: &mut egui::Ui, is_locked: bool, text_color: Color32) -> egui::Response {
+    let (rect, resp) = icon_slot(
+        ui,
+        HEADER_BUTTON,
+        text_color,
+        is_locked,
+        if is_locked {
+            "Buka kunci"
+        } else {
+            "Kunci catatan"
+        },
+    );
     let c = rect.center();
     let fg = if is_locked {
         text_color
@@ -2019,8 +2007,10 @@ fn paint_lock_button(
         text_color.gamma_multiply(0.68)
     };
     let stroke = Stroke::new(1.3_f32, fg);
-    let body_rect =
-        Rect::from_min_max(Pos2::new(c.x - 4.0, c.y - 0.5), Pos2::new(c.x + 4.0, c.y + 5.0));
+    let body_rect = Rect::from_min_max(
+        Pos2::new(c.x - 4.0, c.y - 0.5),
+        Pos2::new(c.x + 4.0, c.y + 5.0),
+    );
 
     if is_locked {
         ui.painter()
@@ -2039,16 +2029,27 @@ fn paint_lock_button(
     let right_x = c.x + 2.3;
     let top_y = c.y - 4.8;
     let shackle_bottom = c.y - 0.5;
-    ui.painter()
-        .line_segment([Pos2::new(left_x, top_y), Pos2::new(left_x, shackle_bottom)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(left_x, top_y), Pos2::new(right_x, top_y)], stroke);
+    ui.painter().line_segment(
+        [Pos2::new(left_x, top_y), Pos2::new(left_x, shackle_bottom)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [Pos2::new(left_x, top_y), Pos2::new(right_x, top_y)],
+        stroke,
+    );
     if is_locked {
-        ui.painter()
-            .line_segment([Pos2::new(right_x, top_y), Pos2::new(right_x, shackle_bottom)], stroke);
+        ui.painter().line_segment(
+            [
+                Pos2::new(right_x, top_y),
+                Pos2::new(right_x, shackle_bottom),
+            ],
+            stroke,
+        );
     } else {
-        ui.painter()
-            .line_segment([Pos2::new(right_x, top_y), Pos2::new(right_x, c.y - 2.2)], stroke);
+        ui.painter().line_segment(
+            [Pos2::new(right_x, top_y), Pos2::new(right_x, c.y - 2.2)],
+            stroke,
+        );
     }
 
     resp
@@ -2058,23 +2059,10 @@ fn paint_bell_button(
     ui: &mut egui::Ui,
     is_active: bool,
     tooltip: &str,
-    header_color: Color32,
+    width: f32,
     text_color: Color32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::click());
-    let resp = resp.on_hover_text(tooltip);
-
-    if is_active {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(4),
-            darken(header_color, 0.14).gamma_multiply(0.7),
-        );
-    } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), text_color.gamma_multiply(0.12));
-    }
-
+    let (rect, resp) = icon_slot(ui, width, text_color, is_active, tooltip);
     let c = rect.center();
     let fg = if is_active {
         text_color
@@ -2083,14 +2071,34 @@ fn paint_bell_button(
     };
     let stroke = Stroke::new(1.3_f32, fg);
     // Bell dome & brim
-    ui.painter()
-        .line_segment([Pos2::new(c.x - 3.5, c.y + 2.5), Pos2::new(c.x + 3.5, c.y + 2.5)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x - 3.0, c.y + 2.5), Pos2::new(c.x - 2.2, c.y - 3.0)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x + 3.0, c.y + 2.5), Pos2::new(c.x + 2.2, c.y - 3.0)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x - 2.2, c.y - 3.0), Pos2::new(c.x + 2.2, c.y - 3.0)], stroke);
+    ui.painter().line_segment(
+        [
+            Pos2::new(c.x - 3.5, c.y + 2.5),
+            Pos2::new(c.x + 3.5, c.y + 2.5),
+        ],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            Pos2::new(c.x - 3.0, c.y + 2.5),
+            Pos2::new(c.x - 2.2, c.y - 3.0),
+        ],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            Pos2::new(c.x + 3.0, c.y + 2.5),
+            Pos2::new(c.x + 2.2, c.y - 3.0),
+        ],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            Pos2::new(c.x - 2.2, c.y - 3.0),
+            Pos2::new(c.x + 2.2, c.y - 3.0),
+        ],
+        stroke,
+    );
     ui.painter()
         .circle_filled(Pos2::new(c.x, c.y + 4.2), 1.1, fg);
 
@@ -2101,23 +2109,10 @@ fn paint_eye_button(
     ui: &mut egui::Ui,
     is_active: bool,
     tooltip: &str,
-    header_color: Color32,
+    width: f32,
     text_color: Color32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::click());
-    let resp = resp.on_hover_text(tooltip);
-
-    if is_active {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(4),
-            darken(header_color, 0.14).gamma_multiply(0.7),
-        );
-    } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), text_color.gamma_multiply(0.12));
-    }
-
+    let (rect, resp) = icon_slot(ui, width, text_color, is_active, tooltip);
     let c = rect.center();
     let fg = if is_active {
         text_color
@@ -2126,18 +2121,31 @@ fn paint_eye_button(
     };
     let stroke = Stroke::new(1.3_f32, fg);
     // Eye diamond outline + pupil + optional slash when active
-    ui.painter()
-        .line_segment([Pos2::new(c.x - 5.0, c.y), Pos2::new(c.x, c.y - 3.2)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x, c.y - 3.2), Pos2::new(c.x + 5.0, c.y)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x + 5.0, c.y), Pos2::new(c.x, c.y + 3.2)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x, c.y + 3.2), Pos2::new(c.x - 5.0, c.y)], stroke);
+    ui.painter().line_segment(
+        [Pos2::new(c.x - 5.0, c.y), Pos2::new(c.x, c.y - 3.2)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [Pos2::new(c.x, c.y - 3.2), Pos2::new(c.x + 5.0, c.y)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [Pos2::new(c.x + 5.0, c.y), Pos2::new(c.x, c.y + 3.2)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [Pos2::new(c.x, c.y + 3.2), Pos2::new(c.x - 5.0, c.y)],
+        stroke,
+    );
     ui.painter().circle_filled(c, 1.5, fg);
     if is_active {
-        ui.painter()
-            .line_segment([Pos2::new(c.x - 4.5, c.y + 4.0), Pos2::new(c.x + 4.5, c.y - 4.0)], stroke);
+        ui.painter().line_segment(
+            [
+                Pos2::new(c.x - 4.5, c.y + 4.0),
+                Pos2::new(c.x + 4.5, c.y - 4.0),
+            ],
+            stroke,
+        );
     }
 
     resp
@@ -2146,20 +2154,10 @@ fn paint_eye_button(
 fn paint_checklist_button(
     ui: &mut egui::Ui,
     is_active: bool,
-    header_color: Color32,
+    width: f32,
     text_color: Color32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    let resp = resp.on_hover_text("Checklist interaktif");
-
-    if is_active {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), darken(header_color, 0.22));
-    } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), text_color.gamma_multiply(0.12));
-    }
-
+    let (rect, resp) = icon_slot(ui, width, text_color, is_active, "Checklist");
     let c = rect.center();
     let icon_color = if is_active {
         text_color
@@ -2169,28 +2167,50 @@ fn paint_checklist_button(
     let stroke = Stroke::new(1.4_f32, icon_color);
 
     ui.painter().line_segment(
-        [Pos2::new(c.x - 6.0, c.y - 1.5), Pos2::new(c.x - 4.0, c.y + 0.8)],
+        [
+            Pos2::new(c.x - 6.0, c.y - 1.5),
+            Pos2::new(c.x - 4.0, c.y + 0.8),
+        ],
         stroke,
     );
     ui.painter().line_segment(
-        [Pos2::new(c.x - 4.0, c.y + 0.8), Pos2::new(c.x - 1.5, c.y - 4.0)],
+        [
+            Pos2::new(c.x - 4.0, c.y + 0.8),
+            Pos2::new(c.x - 1.5, c.y - 4.0),
+        ],
         stroke,
     );
     ui.painter().line_segment(
-        [Pos2::new(c.x + 0.5, c.y - 2.5), Pos2::new(c.x + 6.0, c.y - 2.5)],
+        [
+            Pos2::new(c.x + 0.5, c.y - 2.5),
+            Pos2::new(c.x + 6.0, c.y - 2.5),
+        ],
         stroke,
     );
     ui.painter().line_segment(
-        [Pos2::new(c.x - 5.5, c.y + 3.5), Pos2::new(c.x + 6.0, c.y + 3.5)],
+        [
+            Pos2::new(c.x - 5.5, c.y + 3.5),
+            Pos2::new(c.x + 6.0, c.y + 3.5),
+        ],
         stroke,
     );
 
     resp
 }
 
-fn paint_checkbox(ui: &mut egui::Ui, checked: bool, text_color: Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::click());
-    let box_rect = Rect::from_center_size(rect.center(), Vec2::splat(12.0));
+fn paint_checkbox(
+    ui: &mut egui::Ui,
+    checked: bool,
+    text_color: Color32,
+    locked: bool,
+) -> egui::Response {
+    let sense = if locked {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), sense);
+    let box_rect = rect.shrink(2.0);
     let stroke_color = if checked {
         text_color.gamma_multiply(0.55)
     } else {
@@ -2219,7 +2239,10 @@ fn paint_checkbox(ui: &mut egui::Ui, checked: bool, text_color: Color32) -> egui
             check_stroke,
         );
         ui.painter().line_segment(
-            [Pos2::new(c.x - 0.8, c.y + 2.6), Pos2::new(c.x + 3.4, c.y - 2.6)],
+            [
+                Pos2::new(c.x - 0.8, c.y + 2.6),
+                Pos2::new(c.x + 3.4, c.y - 2.6),
+            ],
             check_stroke,
         );
     }
@@ -2228,8 +2251,8 @@ fn paint_checkbox(ui: &mut egui::Ui, checked: bool, text_color: Color32) -> egui
 }
 
 fn paint_tiny_remove_button(ui: &mut egui::Ui, text_color: Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-    let resp = resp.on_hover_text("Hapus item");
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+    let resp = resp.on_hover_text("Hapus tugas");
     if resp.hovered() {
         ui.painter().rect_filled(
             rect,
@@ -2240,52 +2263,52 @@ fn paint_tiny_remove_button(ui: &mut egui::Ui, text_color: Color32) -> egui::Res
     let c = rect.center();
     let d = 3.0;
     let color = if resp.hovered() {
-        Color32::from_rgb(183, 28, 28)
+        if text_color.r() > 150 {
+            Color32::from_rgb(255, 166, 166)
+        } else {
+            Color32::from_rgb(164, 34, 46)
+        }
     } else {
-        text_color.gamma_multiply(0.45)
+        text_color.gamma_multiply(0.65)
     };
     let stroke = Stroke::new(1.3_f32, color);
-    ui.painter()
-        .line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x - d, c.y + d), Pos2::new(c.x + d, c.y - d)], stroke);
+    ui.painter().line_segment(
+        [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [Pos2::new(c.x - d, c.y + d), Pos2::new(c.x + d, c.y - d)],
+        stroke,
+    );
     resp
 }
 
 fn paint_add_button(ui: &mut egui::Ui, text_color: Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-    let resp = resp.on_hover_text("Tambah tugas");
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
     if resp.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(3), text_color.gamma_multiply(0.12));
     }
     let c = rect.center();
     let stroke = Stroke::new(1.5_f32, text_color.gamma_multiply(0.75));
-    ui.painter()
-        .line_segment([Pos2::new(c.x - 4.0, c.y), Pos2::new(c.x + 4.0, c.y)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x, c.y - 4.0), Pos2::new(c.x, c.y + 4.0)], stroke);
+    ui.painter().line_segment(
+        [Pos2::new(c.x - 4.0, c.y), Pos2::new(c.x + 4.0, c.y)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [Pos2::new(c.x, c.y - 4.0), Pos2::new(c.x, c.y + 4.0)],
+        stroke,
+    );
     resp
 }
 
 fn paint_theme_button(
     ui: &mut egui::Ui,
     bg_color: Color32,
-    header_color: Color32,
     text_color: Color32,
     is_open: bool,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    let resp = resp.on_hover_text("Ganti warna tema");
-
-    if is_open {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), darken(header_color, 0.22));
-    } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), text_color.gamma_multiply(0.12));
-    }
-
+    let (rect, resp) = icon_slot(ui, HEADER_BUTTON, text_color, is_open, "Ganti tema");
     let c = rect.center();
     ui.painter().circle_filled(c, 5.2, bg_color);
     ui.painter().circle_stroke(
@@ -2302,57 +2325,54 @@ fn paint_collapse_button(
     is_collapsed: bool,
     text_color: Color32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    let resp = resp.on_hover_text(if is_collapsed {
-        "Buka catatan (double-click header)"
-    } else {
-        "Gulung catatan (double-click header)"
-    });
-
-    if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), text_color.gamma_multiply(0.12));
-    }
-
+    let (rect, resp) = icon_slot(
+        ui,
+        HEADER_BUTTON,
+        text_color,
+        is_collapsed,
+        if is_collapsed {
+            "Buka catatan"
+        } else {
+            "Gulung catatan"
+        },
+    );
     let c = rect.center();
     let stroke = Stroke::new(1.6_f32, text_color.gamma_multiply(0.75));
     if is_collapsed {
-        ui.painter()
-            .line_segment([Pos2::new(c.x - 2.0, c.y - 4.0), Pos2::new(c.x + 2.5, c.y)], stroke);
-        ui.painter()
-            .line_segment([Pos2::new(c.x - 2.0, c.y + 4.0), Pos2::new(c.x + 2.5, c.y)], stroke);
+        ui.painter().line_segment(
+            [Pos2::new(c.x - 2.0, c.y - 4.0), Pos2::new(c.x + 2.5, c.y)],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(c.x - 2.0, c.y + 4.0), Pos2::new(c.x + 2.5, c.y)],
+            stroke,
+        );
     } else {
-        ui.painter()
-            .line_segment([Pos2::new(c.x - 4.0, c.y - 2.0), Pos2::new(c.x, c.y + 2.5)], stroke);
-        ui.painter()
-            .line_segment([Pos2::new(c.x + 4.0, c.y - 2.0), Pos2::new(c.x, c.y + 2.5)], stroke);
+        ui.painter().line_segment(
+            [Pos2::new(c.x - 4.0, c.y - 2.0), Pos2::new(c.x, c.y + 2.5)],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(c.x + 4.0, c.y - 2.0), Pos2::new(c.x, c.y + 2.5)],
+            stroke,
+        );
     }
 
     resp
 }
 
-fn paint_pin_button(
-    ui: &mut egui::Ui,
-    is_pinned: bool,
-    header_color: Color32,
-    text_color: Color32,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    let resp = resp.on_hover_text(if is_pinned {
-        "Unpin (Always on Top)"
-    } else {
-        "Pin (Always on Top)"
-    });
-
-    if is_pinned {
-        let active_bg = darken(header_color, 0.22);
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), active_bg);
-    } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), text_color.gamma_multiply(0.12));
-    }
-
+fn paint_pin_button(ui: &mut egui::Ui, is_pinned: bool, text_color: Color32) -> egui::Response {
+    let (rect, resp) = icon_slot(
+        ui,
+        HEADER_BUTTON,
+        text_color,
+        is_pinned,
+        if is_pinned {
+            "Lepas pin"
+        } else {
+            "Selalu di atas"
+        },
+    );
     let c = rect.center();
     let stroke_color = if is_pinned {
         text_color
@@ -2365,21 +2385,33 @@ fn paint_pin_button(
     let head_bottom = c.y + 1.0;
     if is_pinned {
         ui.painter().rect_filled(
-            Rect::from_min_max(Pos2::new(c.x - 3.5, head_top), Pos2::new(c.x + 3.5, head_bottom)),
+            Rect::from_min_max(
+                Pos2::new(c.x - 3.5, head_top),
+                Pos2::new(c.x + 3.5, head_bottom),
+            ),
             CornerRadius::same(1),
             stroke_color,
         );
     } else {
         ui.painter().line_segment(
-            [Pos2::new(c.x - 3.0, head_top), Pos2::new(c.x + 3.0, head_top)],
+            [
+                Pos2::new(c.x - 3.0, head_top),
+                Pos2::new(c.x + 3.0, head_top),
+            ],
             stroke,
         );
         ui.painter().line_segment(
-            [Pos2::new(c.x - 2.0, head_top), Pos2::new(c.x - 2.5, head_bottom)],
+            [
+                Pos2::new(c.x - 2.0, head_top),
+                Pos2::new(c.x - 2.5, head_bottom),
+            ],
             stroke,
         );
         ui.painter().line_segment(
-            [Pos2::new(c.x + 2.0, head_top), Pos2::new(c.x + 2.5, head_bottom)],
+            [
+                Pos2::new(c.x + 2.0, head_top),
+                Pos2::new(c.x + 2.5, head_bottom),
+            ],
             stroke,
         );
     }
@@ -2403,7 +2435,7 @@ pub(crate) fn paint_close_button_with_tooltip(
     text_color: Color32,
     tooltip: &str,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(HEADER_BUTTON), Sense::click());
     let resp = resp.on_hover_text(tooltip);
 
     if resp.hovered() {
@@ -2417,15 +2449,23 @@ pub(crate) fn paint_close_button_with_tooltip(
     let c = rect.center();
     let d = 4.2;
     let icon_color = if resp.hovered() {
-        Color32::from_rgb(183, 28, 28)
+        if text_color.r() > 150 {
+            Color32::from_rgb(255, 166, 166)
+        } else {
+            Color32::from_rgb(164, 34, 46)
+        }
     } else {
         text_color.gamma_multiply(0.75)
     };
     let stroke = Stroke::new(1.6_f32, icon_color);
-    ui.painter()
-        .line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x - d, c.y + d), Pos2::new(c.x + d, c.y - d)], stroke);
+    ui.painter().line_segment(
+        [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [Pos2::new(c.x - d, c.y + d), Pos2::new(c.x + d, c.y - d)],
+        stroke,
+    );
 
     resp
 }
@@ -2447,10 +2487,18 @@ pub(crate) fn handle_frameless_resize(
     let bottom = !is_collapsed && rect.bottom() - pos.y <= RESIZE_MARGIN;
 
     let direction = match (left, right, top, bottom) {
-        (true, false, true, false) => Some((ResizeDirection::NorthWest, CursorIcon::ResizeNorthWest)),
-        (false, true, true, false) => Some((ResizeDirection::NorthEast, CursorIcon::ResizeNorthEast)),
-        (true, false, false, true) => Some((ResizeDirection::SouthWest, CursorIcon::ResizeSouthWest)),
-        (false, true, false, true) => Some((ResizeDirection::SouthEast, CursorIcon::ResizeSouthEast)),
+        (true, false, true, false) => {
+            Some((ResizeDirection::NorthWest, CursorIcon::ResizeNorthWest))
+        }
+        (false, true, true, false) => {
+            Some((ResizeDirection::NorthEast, CursorIcon::ResizeNorthEast))
+        }
+        (true, false, false, true) => {
+            Some((ResizeDirection::SouthWest, CursorIcon::ResizeSouthWest))
+        }
+        (false, true, false, true) => {
+            Some((ResizeDirection::SouthEast, CursorIcon::ResizeSouthEast))
+        }
         (true, false, false, false) => Some((ResizeDirection::West, CursorIcon::ResizeWest)),
         (false, true, false, false) => Some((ResizeDirection::East, CursorIcon::ResizeEast)),
         (false, false, true, false) => Some((ResizeDirection::North, CursorIcon::ResizeNorth)),
@@ -2469,6 +2517,150 @@ pub(crate) fn handle_frameless_resize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checklist_glyphs_stay_left_aligned_when_checked_or_locked() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::configure_fonts(&ctx);
+        let mut note = Note::new("yellow", 0);
+        note.add_checklist_item("Kopi");
+        note.add_checklist_item("Susu");
+        let mut draft = String::new();
+
+        for width in [168.0, 276.0, 600.0] {
+            let mut first = None;
+            for (checked, locked) in [(false, false), (true, false), (true, true), (false, true)] {
+                note.is_locked = locked;
+                note.checklist[0].is_checked = checked;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 300.0))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ctx, |ui| {
+                                style_surface(ui, Color32::BLACK);
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                assert!(!render_checklist_section(
+                                    ctx,
+                                    ui,
+                                    &mut note,
+                                    &mut draft,
+                                    Color32::BLACK,
+                                    Color32::GRAY
+                                ));
+                            });
+                    },
+                );
+                let task = |label: &str| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| {
+                            if let egui::Shape::Text(text) = &shape.shape
+                                && text.galley.text() == label
+                            {
+                                Some(text)
+                            } else {
+                                None
+                            }
+                        })
+                        .expect("task text")
+                };
+                let a = task("Kopi");
+                let b = task("Susu");
+                let box_right = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| {
+                        if let egui::Shape::Rect(rect) = &shape.shape
+                            && rect.rect.size() == Vec2::splat(16.0)
+                        {
+                            Some(rect.rect.right())
+                        } else {
+                            None
+                        }
+                    })
+                    .expect("checkbox");
+                assert_eq!(a.galley.job.halign, Align::LEFT);
+                assert!(!a.galley.job.justify);
+                assert_eq!(
+                    a.galley.job.sections[0].format.strikethrough != Stroke::NONE,
+                    checked
+                );
+                assert!((6.0..=8.0).contains(&(a.pos.x - box_right)));
+                assert_eq!(a.pos.x, b.pos.x);
+                assert!((b.pos.y - a.pos.y - TASK_HEIGHT).abs() < 0.5);
+                assert_eq!(*first.get_or_insert(a.pos), a.pos);
+            }
+        }
+    }
+
+    #[test]
+    fn body_editor_accepts_typing_and_stops_repainting_with_focus() {
+        let ctx = egui::Context::default();
+        let caps = crate::ui::theme::configure_fonts(&ctx);
+        let themes = crate::ui::theme::default_themes();
+        let mut note = Note::new("yellow", 0);
+        note.title = "Judul panjang ".repeat(12);
+        let mut state = EditorFormatState::default();
+        let mut render = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 280.0))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    let panels = NoteUiPanels {
+                        theme_picker_open: &mut false,
+                        checklist_open: &mut false,
+                        checklist_draft: &mut String::new(),
+                        tag_editor_open: &mut false,
+                        tag_draft: &mut String::new(),
+                        reminder_editor_open: &mut false,
+                        reminder_draft: &mut String::new(),
+                        reminder_error: &mut None,
+                        app_pin_editor_open: &mut false,
+                        app_pin_draft: &mut String::new(),
+                        loaded_textures: &HashMap::new(),
+                        editor_state: &mut state,
+                        copied_recently: false,
+                        show_word_count: true,
+                    };
+                    render_note_window(ctx, &mut note, &themes, &themes[0], panels, caps);
+                },
+            )
+        };
+        let initial = render(vec![]);
+        assert!(initial.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.elided && text.galley.text().starts_with("Judul"))));
+        let pos = Pos2::new(36.0, 52.0);
+        for pressed in [true, false] {
+            render(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        render(vec![egui::Event::Text("Halo".into())]);
+        for _ in 0..4 {
+            render(vec![]);
+        }
+        let idle = render(vec![]);
+        assert_eq!(note.content, "Halo");
+        assert_eq!(
+            idle.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            std::time::Duration::MAX
+        );
+    }
 
     #[test]
     fn note_viewport_consumes_undo_and_both_redo_shortcuts() {
@@ -2538,18 +2730,26 @@ mod tests {
         );
 
         assert_eq!(job.text, text);
+        assert_eq!(job.halign, Align::LEFT);
+        assert!(!job.justify);
         assert_eq!(job.sections.len(), 4);
         assert_eq!(
             job.sections[0].format.font_id.family,
             FontFamily::Name(FONT_FAMILY_BOLD.into())
         );
         assert_ne!(job.sections[0].format.underline, Stroke::NONE);
-        assert_eq!(job.sections[1].format.font_id.family, FontFamily::Proportional);
+        assert_eq!(
+            job.sections[1].format.font_id.family,
+            FontFamily::Proportional
+        );
         assert_eq!(
             job.sections[2].format.font_id.family,
             FontFamily::Name(FONT_FAMILY_ITALIC.into())
         );
         assert_ne!(job.sections[2].format.strikethrough, Stroke::NONE);
-        assert_eq!(job.sections[3].format.font_id.family, FontFamily::Proportional);
+        assert_eq!(
+            job.sections[3].format.font_id.family,
+            FontFamily::Proportional
+        );
     }
 }

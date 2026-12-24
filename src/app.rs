@@ -125,7 +125,8 @@ pub struct TempelinApp {
     child_spawn_configs: HashMap<String, ChildSpawnConfig>,
     last_viewport_rects: HashMap<String, (f32, f32, f32, f32)>,
     theme_picker_open: HashSet<String>,
-    checklist_open: HashSet<String>,
+    // Store only explicit overrides. A saved list starts expanded by default.
+    checklist_open: HashMap<String, bool>,
     checklist_drafts: HashMap<String, String>,
     tag_editor_open: HashSet<String>,
     tag_drafts: HashMap<String, String>,
@@ -271,7 +272,7 @@ impl TempelinApp {
             child_spawn_configs: HashMap::new(),
             last_viewport_rects: HashMap::new(),
             theme_picker_open: HashSet::new(),
-            checklist_open: HashSet::new(),
+            checklist_open: HashMap::new(),
             checklist_drafts: HashMap::new(),
             tag_editor_open: HashSet::new(),
             tag_drafts: HashMap::new(),
@@ -578,9 +579,6 @@ impl TempelinApp {
         let active_count = self.data.notes.iter().filter(|n| n.is_active()).count();
         let note = Note::from_template(template, theme_id, active_count);
         let note_id = note.id.clone();
-        if !note.checklist.is_empty() {
-            self.checklist_open.insert(note_id.clone());
-        }
         self.data.notes.push(note);
         self.focus_note_id = Some(note_id);
         self.pending_tool_window_sync = 3;
@@ -1819,7 +1817,7 @@ fn render_and_sync_note_viewport(
     themes: &[NoteTheme],
     data_dir: &std::path::Path,
     theme_picker_open: &mut HashSet<String>,
-    checklist_open: &mut HashSet<String>,
+    checklist_open: &mut HashMap<String, bool>,
     checklist_drafts: &mut HashMap<String, String>,
     tag_editor_open: &mut HashSet<String>,
     tag_drafts: &mut HashMap<String, String>,
@@ -1854,7 +1852,10 @@ fn render_and_sync_note_viewport(
 
     let theme = resolve_theme(themes, &note.theme_id);
     let mut picker_open = theme_picker_open.contains(&note.id);
-    let mut is_checklist_open = checklist_open.contains(&note.id);
+    let mut is_checklist_open = checklist_open
+        .get(&note.id)
+        .copied()
+        .unwrap_or(!note.checklist.is_empty());
     let mut is_tag_open = tag_editor_open.contains(&note.id);
     let mut is_rem_open = reminder_editor_open.contains(&note.id);
     let mut is_app_open = app_pin_editor_open.contains(&note.id);
@@ -1892,10 +1893,11 @@ fn render_and_sync_note_viewport(
     } else {
         theme_picker_open.remove(&note.id);
     }
-    if is_checklist_open {
-        checklist_open.insert(note.id.clone());
-    } else {
+    let default_open = !note.checklist.is_empty();
+    if is_checklist_open == default_open {
         checklist_open.remove(&note.id);
+    } else if checklist_open.get(&note.id) != Some(&is_checklist_open) {
+        checklist_open.insert(note.id.clone(), is_checklist_open);
     }
     if is_tag_open {
         tag_editor_open.insert(note.id.clone());
