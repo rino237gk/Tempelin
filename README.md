@@ -174,11 +174,12 @@ The workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) runs a
 4. Builds `cargo build --release --locked --target x86_64-pc-windows-msvc`.
 5. Uploads `tempelin.exe` as the artifact **`tempelin-windows-x64`**.
 
-**Automated release** — push a `v*` tag to publish a GitHub Release with `tempelin.exe` attached:
+**Automated release** — after committing a new package version, tag it to publish a GitHub Release with `tempelin.exe` attached.
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+$version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+git tag "v$version"
+git push origin "v$version"
 ```
 
 ---
@@ -194,12 +195,20 @@ Tempelin/
 │   └── tray_icon.ico        # System tray icon (embedded at compile time)
 ├── src/
 │   ├── main.rs              # Entry point, single-instance guard, storage init
-│   ├── app.rs               # Application state & multi-viewport management
+│   ├── app.rs               # Application state, startup, update loop and timers
+│   ├── app/
+│   │   ├── actions.rs       # Deferred UI actions, import, export and backup settings
+│   │   ├── events.rs        # Tray, hotkeys, reminders, clipboard and foreground app
+│   │   ├── frame.rs         # Root and child viewport rendering order
+│   │   ├── note_view.rs     # Note editor state, image textures and window actions
+│   │   ├── notes.rs         # Note lifecycle, archive, trash and undo
+│   │   └── windows.rs       # Win32 window styles, root transitions and geometry
 │   ├── storage.rs           # Load & debounced auto-save (500 ms)
 │   ├── tray.rs              # System tray icon & context menu
 │   ├── hotkey.rs            # Global hotkey registration
 │   ├── reminder.rs          # Reminder scheduler & Windows Toast
 │   ├── images.rs            # Image paste/drop & lazy texture loading
+│   ├── clipboard.rs         # Clipboard history and change detection
 │   ├── context_watcher.rs   # Foreground app watcher (contextual notes)
 │   ├── win32.rs             # Win32 helpers (tool window, TOPMOST, autostart, ...)
 │   ├── models/
@@ -207,8 +216,8 @@ Tempelin/
 │   │   ├── note.rs          # Note, ChecklistItem, TextStyleRun, NoteTheme
 │   │   └── settings.rs      # AppSettings
 │   └── ui/
-│       ├── mod.rs
-│       ├── main_panel.rs    # Notes Manager (Notes / Archive / Trash)
+│       ├── mod.rs           # UI module declarations
+│       ├── main_panel.rs    # Notes Manager (Notes / Archive / Trash / Clipboard)
 │       ├── note_window.rs   # Note window & rich-text editor
 │       ├── quick_capture.rs # Quick Capture popup
 │       └── theme.rs         # Theme palettes, custom themes, fonts
@@ -227,6 +236,7 @@ Tempelin/
 | Notes & settings       | `%APPDATA%\Tempelin\notes.json`     |
 | Pasted images          | `%APPDATA%\Tempelin\images\`        |
 | Backup of corrupt JSON | `%APPDATA%\Tempelin\notes.json.bak` |
+| Startup errors only    | `%LOCALAPPDATA%\Tempelin\startup.log` |
 
 ---
 

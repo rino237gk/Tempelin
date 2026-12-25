@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -52,7 +52,7 @@ impl Storage {
     }
 
     pub fn backup_error(&self) -> Option<String> {
-        self.backup_worker.as_ref()?.error.lock().unwrap().clone()
+        lock_backup_slot(&self.backup_worker.as_ref()?.error).clone()
     }
 
     /// Loads the primary store, recovering the last valid copy when needed.
@@ -163,6 +163,12 @@ fn atomic_copy(source: &Path, destination: &Path) -> io::Result<()> {
     atomic_write(destination, |file| io::copy(&mut source, file).map(|_| ()))
 }
 
+// The two slots contain independent, replaceable values. After poisoning we can
+// still read the last value or replace it on the next backup.
+fn lock_backup_slot<T>(slot: &Mutex<Option<T>>) -> MutexGuard<'_, Option<T>> {
+    slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Coalesces saves into one pending backup while another copy is running.
 struct BackupWorker {
     pending: Arc<Mutex<Option<PathBuf>>>,
@@ -182,10 +188,12 @@ impl BackupWorker {
             .name("tempelin-backup".into())
             .spawn(move || {
                 while receiver.recv().is_ok() {
-                    let destination = worker_pending.lock().unwrap().take();
+                    let destination = lock_backup_slot(&worker_pending).take();
                     if let Some(destination) = destination {
-                        let result = sync_backup(&source, &destination);
-                        *worker_error.lock().unwrap() = result.err().map(|err| err.to_string());
+                        let error = sync_backup(&source, &destination)
+                            .err()
+                            .map(|err| err.to_string());
+                        *lock_backup_slot(&worker_error) = error;
                     }
                 }
             })?;
@@ -198,7 +206,7 @@ impl BackupWorker {
     }
 
     fn schedule(&self, destination: Option<PathBuf>) {
-        *self.pending.lock().unwrap() = destination;
+        *lock_backup_slot(&self.pending) = destination;
         if let Some(wake) = &self.wake {
             let _ = wake.try_send(());
         }
@@ -430,6 +438,33 @@ mod tests {
             original
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(panic = "unwind")]
+    fn poisoned_backup_slots_keep_the_last_error_and_accept_the_next_save() -> io::Result<()> {
+        let dir = temp_test_dir();
+        let mut storage = Storage::with_path(dir.join("local/notes.json"));
+        let worker = BackupWorker::new(storage.path().to_owned())?;
+        let error = Arc::clone(&worker.error);
+        let result = std::panic::catch_unwind(|| {
+            let _pending = lock_backup_slot(&worker.pending);
+            let mut last_error = lock_backup_slot(&error);
+            *last_error = Some("backup failed".into());
+            panic!("poison both backup slots");
+        });
+        assert!(result.is_err() && error.is_poisoned() && worker.pending.is_poisoned());
+        storage.backup_worker = Some(worker);
+        assert_eq!(storage.backup_error().as_deref(), Some("backup failed"));
+
+        let cloud = dir.join("cloud");
+        let mut data = StoreData::default_initial();
+        data.settings.backup_dir = Some(cloud.to_string_lossy().into_owned());
+        storage.flush_now(&data)?;
+        drop(storage); // Joins the worker before checking the result.
+        assert_eq!(read_store(&cloud.join("notes.json"))?, data);
+        assert!(lock_backup_slot(&error).is_none());
+        fs::remove_dir_all(dir)
     }
 
     #[test]

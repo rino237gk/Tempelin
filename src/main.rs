@@ -12,6 +12,8 @@ mod tray;
 mod ui;
 mod win32;
 
+use std::io::{self, Write};
+
 use eframe::egui;
 use single_instance::SingleInstance;
 
@@ -20,10 +22,35 @@ use crate::models::StoreData;
 use crate::storage::Storage;
 use crate::ui::note_window::{COLLAPSED_HEIGHT, MIN_NOTE_HEIGHT, MIN_NOTE_WIDTH};
 
+fn log_startup_error(message: &str) {
+    // The Windows GUI subsystem normally has no attached stderr in release builds.
+    let line = format!("{} Tempelin: {message}", chrono::Utc::now().to_rfc3339());
+    let _ = writeln!(io::stderr(), "{line}");
+    if let Some(dirs) = directories::BaseDirs::new() {
+        let dir = dirs.data_local_dir().join("Tempelin");
+        let result = std::fs::create_dir_all(&dir)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("startup.log"))
+            })
+            .and_then(|mut file| writeln!(file, "{line}"));
+        if let Err(err) = result {
+            let _ = writeln!(io::stderr(), "Tempelin: gagal menulis startup.log: {err}");
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let instance = match SingleInstance::new("tempelin_sticky_notes_v1") {
         Ok(inst) => inst,
-        Err(_) => return Ok(()),
+        Err(err) => {
+            log_startup_error(&format!(
+                "Gagal memeriksa instance tunggal, aplikasi berhenti: {err}"
+            ));
+            return Ok(());
+        }
     };
     if !instance.is_single() {
         return Ok(());
@@ -55,8 +82,13 @@ fn main() -> eframe::Result<()> {
             }
         }
     }
-    if !storage.path().exists() || repositioned {
-        let _ = storage.flush_now(&data);
+    if (!storage.path().exists() || repositioned)
+        && let Err(err) = storage.flush_now(&data)
+    {
+        log_startup_error(&format!(
+            "Gagal menyelesaikan penyimpanan awal atau menjadwalkan backup untuk {}: {err}",
+            storage.path().display()
+        ));
     }
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -117,7 +149,7 @@ fn run_tempelin(
             "Tempelin",
             windows_renderer_options(options.clone()),
             Box::new(|cc| {
-                let (storage, data) = state.take().expect("create Tempelin once");
+                let (storage, data) = state.take().ok_or("Tempelin was already initialized")?;
                 Ok(Box::new(TempelinApp::new(cc, storage, data)))
             }),
         );
